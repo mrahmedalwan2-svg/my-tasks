@@ -18,7 +18,7 @@ The app is only these files. Your tasks are not in this repo. They are saved in 
 ## Set up
 
 1. Create two repos on GitHub: a public one for this app (for example `my-tasks`) and a private one for the data (`my-tasks-data`).
-2. Put these files in the app repo and turn on GitHub Pages for it: Settings, Pages, Deploy from a branch, `main`, `/ (root)`.
+2. Push these files to the app repo on a branch named `gh-pages`. GitHub then publishes that branch as the site. If the site does not appear, turn Pages on by hand: Settings, Pages, Deploy from a branch.
 3. Open `https://YOUR-NAME.github.io/my-tasks/`. The app asks for a token and has a button that opens the GitHub form with the right settings filled in. On that form choose **Only select repositories**, pick the data repo, and check that **Contents** is **Read and write**.
 4. Paste the token into the app.
 5. For your other devices use Menu, **Connect another device**. Scan the code with the phone camera, or copy the link and open it on the other device.
@@ -57,6 +57,14 @@ Every field of a task remembers when it was last changed. When two copies of the
 | `tests/` | Checks for the data rules and for the whole app |
 
 There is no build step. The page loads the files as they are.
+
+## Updating the live site
+
+The live site is the `gh-pages` branch. `main` holds the same commits. After a change, push both:
+
+```
+git push origin main main:gh-pages
+```
 
 ## Checks
 
