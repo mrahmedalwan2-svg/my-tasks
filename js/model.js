@@ -10,7 +10,9 @@ export const VERSION = 1;
 export const STATUSES = ['todo', 'doing', 'waiting', 'done'];
 export const STATUS_LABEL = { todo: 'To do', doing: 'In progress', waiting: 'Waiting', done: 'Done' };
 export const REPEATS = { '': 'Does not repeat', workday: 'Every workday', weekly: 'Every week', monthly: 'Every month' };
-export const TASK_FIELDS = ['title', 'account', 'status', 'priority', 'due', 'waitingOn', 'notes', 'repeat', 'statusAt', 'doneAt', 'spawned', 'starter'];
+export const PRIORITY_LABEL = { 1: 'High', 0: 'Medium', '-1': 'Low' };
+export const prioOf = (t) => { const p = Number(t.priority) || 0; return p > 0 ? 1 : p < 0 ? -1 : 0; };
+export const TASK_FIELDS = ['title', 'account', 'status', 'priority', 'due', 'waitingOn', 'notes', 'repeat', 'statusAt', 'doneAt', 'spawned', 'starter', 'assignee', 'progress'];
 export const ACCOUNT_COLORS = ['#117072', '#335A89', '#557A2D', '#CA5728', '#DDA32F', '#720F1A', '#43494E', '#7F878D'];
 
 const DAY = 86400000;
@@ -40,6 +42,7 @@ export const weekday = (s) => parseYmd(s).getDay();
 // The work week here runs Sunday to Thursday.
 export const isWorkday = (s) => weekday(s) !== 5 && weekday(s) !== 6;
 export function endOfWorkWeek(t) { let d = t; while (weekday(d) !== 4) d = addDays(d, 1); return d; }
+export function startOfWeek(t) { let d = t; while (weekday(d) !== 0) d = addDays(d, -1); return d; }
 export function nextWeekStart(t) { let d = addDays(t, 1); while (weekday(d) !== 0) d = addDays(d, 1); return d; }
 export function addMonth(s) {
   const d = parseYmd(s); const day = d.getDate();
@@ -128,6 +131,7 @@ export function normalize(raw) {
         if (typeof c.title !== 'string') continue;
         if (!c.updates || typeof c.updates !== 'object') c.updates = {};
         if (!STATUSES.includes(c.status)) c.status = 'todo';
+        if (c.subs !== undefined && (!c.subs || typeof c.subs !== 'object')) delete c.subs;
       }
       out.tasks[id] = c;
     }
@@ -142,10 +146,11 @@ export const hasContent = (d) => Object.keys(d.tasks).length > 0 || (d.settings.
 const stampOf = (o, k) => (o.m && o.m[k]) || 0;
 const js = (v) => JSON.stringify(v === undefined ? null : v);
 
-// The latest moment anything happened on a task, including its updates.
+// The latest moment anything happened on a task, including its updates and subtasks.
 export function activity(t) {
   let x = t.updatedAt || 0;
   if (t.updates) for (const u of Object.values(t.updates)) if ((u.updatedAt || 0) > x) x = u.updatedAt;
+  if (t.subs) for (const u of Object.values(t.subs)) if ((u.updatedAt || 0) > x) x = u.updatedAt;
   return x;
 }
 
@@ -182,6 +187,8 @@ export function mergeTask(a, b) {
   }
   const ids = new Set([...Object.keys(a.updates || {}), ...Object.keys(b.updates || {})]);
   for (const id of ids) out.updates[id] = mergeUpdate(a.updates && a.updates[id], b.updates && b.updates[id]);
+  const sids = new Set([...Object.keys(a.subs || {}), ...Object.keys(b.subs || {})]);
+  if (sids.size) { out.subs = {}; for (const id of sids) out.subs[id] = mergeUpdate(a.subs && a.subs[id], b.subs && b.subs[id]); }
   return out;
 }
 
@@ -203,6 +210,9 @@ export function purge(data, now = Date.now()) {
     const c = clone(t);
     for (const [uidKey, u] of Object.entries(c.updates || {})) {
       if (u.gone && now - (u.updatedAt || 0) >= TOMBSTONE_KEEP_MS) delete c.updates[uidKey];
+    }
+    for (const [k, u] of Object.entries(c.subs || {})) {
+      if (u.gone && now - (u.updatedAt || 0) >= TOMBSTONE_KEEP_MS) delete c.subs[k];
     }
     out.tasks[id] = c;
   }
@@ -236,7 +246,7 @@ export function setField(t, k, v, now) {
 
 export function newTask(props, now) {
   const t = { id: uid('t'), createdAt: now, updatedAt: now, m: {}, updates: {} };
-  const base = { title: '', account: '', status: 'todo', priority: 0, due: '', waitingOn: '', notes: '', repeat: '', statusAt: now, doneAt: 0, ...props };
+  const base = { title: '', account: '', status: 'todo', priority: 0, due: '', waitingOn: '', assignee: '', progress: 0, notes: '', repeat: '', statusAt: now, doneAt: 0, ...props };
   for (const [k, v] of Object.entries(base)) setField(t, k, v, now);
   return t;
 }
@@ -252,6 +262,37 @@ export function editUpdate(t, id, text, now) {
 }
 export function removeUpdate(t, id, now) { t.updates[id] = { id, gone: true, updatedAt: now }; }
 
+/* ---------- subtasks: a checklist inside a task ---------- */
+
+export const liveSubs = (t) => Object.values(t.subs || {}).filter((x) => !x.gone).sort((a, b) => (a.at || 0) - (b.at || 0) || (a.id < b.id ? -1 : 1));
+export function addSub(t, text, now) {
+  const id = uid('s');
+  if (!t.subs) t.subs = {};
+  t.subs[id] = { id, at: now, text, done: 0, updatedAt: now };
+  t.updatedAt = now;
+  return id;
+}
+export function setSub(t, id, patch, now) {
+  const x = t.subs && t.subs[id];
+  if (!x || x.gone) return;
+  Object.assign(x, patch);
+  x.updatedAt = now; t.updatedAt = now;
+}
+export function removeSub(t, id, now) {
+  if (!t.subs || !t.subs[id]) return;
+  t.subs[id] = { id, gone: true, updatedAt: now };
+  t.updatedAt = now;
+}
+export function subCount(t) { const all = liveSubs(t); return { total: all.length, done: all.filter((x) => x.done).length }; }
+
+// How far a task is, 0 to 100. Subtasks decide it when there are any; otherwise the number you set.
+export function progressOf(t) {
+  if (t.status === 'done') return 100;
+  const { total, done } = subCount(t);
+  if (total) return Math.round((done / total) * 100);
+  return Math.max(0, Math.min(100, Math.round(Number(t.progress) || 0)));
+}
+
 // Change the status and leave a one-line trace in the task's updates.
 export function setStatus(t, status, now, note = true) {
   if (t.status === status) return;
@@ -266,7 +307,12 @@ export function completeTask(data, t, now, t0 = today(new Date(now))) {
   setStatus(t, 'done', now);
   if (t.repeat && !t.spawned) {
     setField(t, 'spawned', 1, now);
-    const next = newTask({ title: t.title, account: t.account, priority: t.priority, repeat: t.repeat, notes: t.notes, due: nextDue(t.due, t.repeat, t0) }, now + 1);
+    const next = newTask({ title: t.title, account: t.account, priority: t.priority, assignee: t.assignee || '', repeat: t.repeat, notes: t.notes, due: nextDue(t.due, t.repeat, t0) }, now + 1);
+    const steps = liveSubs(t);
+    if (steps.length) {
+      next.subs = {};
+      steps.forEach((x, i) => { const id = uid('s') + i.toString(36); next.subs[id] = { id, at: now + 1 + i, text: x.text, done: 0, updatedAt: now + 1 }; });
+    }
     data.tasks[next.id] = next;
     return next;
   }
@@ -284,7 +330,7 @@ export function lastNote(t) { return liveUpdates(t).find((u) => u.kind !== 'stat
 export const noteCount = (t) => liveUpdates(t).filter((u) => u.kind !== 'status').length;
 
 export function cmpOpen(a, b) {
-  if ((b.priority || 0) !== (a.priority || 0)) return (b.priority || 0) - (a.priority || 0);
+  if (prioOf(b) !== prioOf(a)) return prioOf(b) - prioOf(a);
   if ((a.due || '') !== (b.due || '')) { if (!a.due) return 1; if (!b.due) return -1; return a.due < b.due ? -1 : 1; }
   return (a.createdAt || 0) - (b.createdAt || 0) || (a.id < b.id ? -1 : 1);
 }
@@ -300,6 +346,60 @@ export function counts(tasks, t = today()) {
   };
 }
 
+// The numbers behind the dashboard: where things stand, the next 7 days, and the last 6 weeks.
+export function overview(tasks, t = today()) {
+  const open = tasks.filter((x) => x.status !== 'done');
+  const done = tasks.filter((x) => x.status === 'done');
+  const week0 = startOfWeek(t);
+  const at = (s) => parseYmd(s).getTime();
+  const days = [];
+  for (let i = 0; i < 7; i++) { const d = addDays(t, i); days.push({ date: d, count: open.filter((x) => x.due === d).length, weekend: !isWorkday(d) }); }
+  const weeks = [];
+  for (let i = 5; i >= 0; i--) {
+    const from = addDays(week0, -7 * i);
+    weeks.push({ from, count: done.filter((x) => x.doneAt >= at(from) && x.doneAt < at(addDays(from, 7))).length });
+  }
+  const late = open.filter((x) => x.due && x.due < t);
+  const waiting = open.filter((x) => x.status === 'waiting');
+  return {
+    open: open.length,
+    overdue: late.length,
+    oldestDue: late.reduce((m, x) => (!m || x.due < m ? x.due : m), ''),
+    today: open.filter((x) => x.due === t).length,
+    todo: open.filter((x) => x.status === 'todo').length,
+    doing: open.filter((x) => x.status === 'doing').length,
+    waiting: waiting.length,
+    waitingSince: waiting.reduce((m, x) => (x.statusAt && (!m || x.statusAt < m) ? x.statusAt : m), 0),
+    doneWeek: done.filter((x) => x.doneAt >= at(week0)).length,
+    days, weeks,
+  };
+}
+
+// Open tasks counted by a key (an account, a person), with how many of them are late.
+export function tally(tasks, keyOf, t = today()) {
+  const map = new Map();
+  for (const x of tasks) {
+    if (x.status === 'done') continue;
+    const k = keyOf(x);
+    if (!map.has(k)) map.set(k, { key: k, open: 0, late: 0 });
+    const r = map.get(k);
+    r.open++;
+    if (x.due && x.due < t) r.late++;
+  }
+  return [...map.values()];
+}
+
+// The days a month calendar shows: whole weeks, Sunday first.
+export function monthGrid(anyDay) {
+  const d = parseYmd(anyDay);
+  const first = ymd(new Date(d.getFullYear(), d.getMonth(), 1));
+  const last = ymd(new Date(d.getFullYear(), d.getMonth() + 1, 0));
+  const days = [];
+  let cur = startOfWeek(first);
+  while (cur <= last || days.length % 7 !== 0) { days.push(cur); cur = addDays(cur, 1); }
+  return { first, last, days };
+}
+
 export function todayGroups(tasks, t = today()) {
   const open = tasks.filter((x) => x.status !== 'done');
   const overdue = open.filter((x) => x.due && x.due < t).sort(cmpOpen);
@@ -311,7 +411,8 @@ export function todayGroups(tasks, t = today()) {
 }
 
 export function searchBlob(t, accountName = '') {
-  const parts = [t.title, t.notes, t.waitingOn, accountName];
+  const parts = [t.title, t.notes, t.waitingOn, t.assignee, accountName];
+  for (const x of liveSubs(t)) parts.push(x.text);
   for (const u of liveUpdates(t)) { if (u.kind !== 'status') parts.push(u.text); for (const f of u.files || []) parts.push(f.name); }
   return parts.filter(Boolean).join('\n').toLowerCase();
 }
@@ -337,10 +438,16 @@ export function taskText(data, t, now = new Date()) {
   const lines = [t.title];
   const meta = [`Status: ${STATUS_LABEL[t.status]}`, `Account: ${accName(data, t.account)}`];
   if (t.due) meta.push(`Due: ${fmtDate(t.due, { now })}`);
+  if (t.assignee) meta.push(`Assigned to: ${t.assignee}`);
   if (t.waitingOn) meta.push(`Waiting on: ${t.waitingOn}`);
-  if (t.priority) meta.push('High priority');
+  if (prioOf(t) > 0) meta.push('High priority');
+  if (prioOf(t) < 0) meta.push('Low priority');
+  const pct = progressOf(t);
+  if (t.status !== 'done' && pct > 0) meta.push(`Progress: ${pct}%`);
   lines.push(meta.join(' | '));
   if (t.notes) lines.push('', t.notes);
+  const steps = liveSubs(t);
+  if (steps.length) { lines.push('', 'Subtasks'); for (const x of steps) lines.push(`${x.done ? '[x]' : '[ ]'} ${x.text}`); }
   const ups = liveUpdates(t).filter((u) => u.kind !== 'status').reverse();
   if (ups.length) {
     lines.push('', 'Updates');
@@ -387,11 +494,12 @@ export function toCSV(data, extra = []) {
     return `"${s.replace(/"/g, '""')}"`;
   };
   const d = (ts) => (ts ? ymd(new Date(ts)) : '');
-  const rows = [['Task', 'Account', 'Status', 'Priority', 'Due', 'Waiting on', 'Repeat', 'Created', 'Done', 'Last update', 'Last update date', 'Updates', 'Files', 'Notes']];
+  const rows = [['Task', 'Account', 'Status', 'Priority', 'Due', 'Assigned to', 'Progress %', 'Subtasks', 'Waiting on', 'Repeat', 'Created', 'Done', 'Last update', 'Last update date', 'Updates', 'Files', 'Notes']];
   const all = [...liveTasks(data), ...extra].sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
   for (const t of all) {
     const u = lastNote(t);
-    rows.push([t.title, accName(data, t.account), STATUS_LABEL[t.status], t.priority ? 'High' : '', t.due || '', t.waitingOn || '', t.repeat ? REPEATS[t.repeat] : '', d(t.createdAt), d(t.doneAt), u ? u.text : '', u ? d(u.at) : '', noteCount(t), taskFiles(t).map((f) => f.name).join('; '), t.notes || '']);
+    const sc = subCount(t);
+    rows.push([t.title, accName(data, t.account), STATUS_LABEL[t.status], PRIORITY_LABEL[prioOf(t)], t.due || '', t.assignee || '', progressOf(t), sc.total ? `${sc.done}/${sc.total}` : '', t.waitingOn || '', t.repeat ? REPEATS[t.repeat] : '', d(t.createdAt), d(t.doneAt), u ? u.text : '', u ? d(u.at) : '', noteCount(t), taskFiles(t).map((f) => f.name).join('; '), t.notes || '']);
   }
   return '\uFEFF' + rows.map((r) => r.map(cell).join(',')).join('\r\n') + '\r\n';
 }

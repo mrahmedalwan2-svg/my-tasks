@@ -1,10 +1,13 @@
-// app.js: everything you see and tap. It reads the tasks from store.js,
-// draws the lists and the task page, and sends every change back to the store.
+// app.js: everything you see and tap. It reads the tasks from store.js, draws the
+// frame (menu, top bar, tabs), the list and the task page, and sends every change
+// back to the store. The dashboard, the board and the calendar are drawn in views.js.
 
 import * as M from './model.js';
 import * as store from './store.js';
 import { S } from './store.js';
 import { h, icon, ring, openLayer, closeLayer, layerCount, openSheet, ask, popMenu, toast, copyText, saveBlob, linkify, debounce } from './dom.js';
+import { renderHome, renderBoard, renderCalendar } from './views.js';
+import { avatar, prioChip, dueBadge, progressBit } from './parts.js';
 
 const $ = (id) => document.getElementById(id);
 const UI_KEY = 'mytasks.ui';
@@ -15,13 +18,18 @@ const MONTH_NAMES = ['January', 'February', 'March', 'April', 'May', 'June', 'Ju
 
 function loadUi() { try { return JSON.parse(localStorage.getItem(UI_KEY)) || {}; } catch (e) { return {}; } }
 const saved = loadUi();
+// The four screens: key, short label for the tabs, icon, title for the top bar.
+const NAVS = [['home', 'Home', 'dash', 'Dashboard'], ['board', 'Board', 'board', 'Board'], ['calendar', 'Calendar', 'calendar', 'Calendar'], ['list', 'List', 'list', 'Tasks']];
 const ui = {
-  view: ['today', 'all', 'waiting', 'done'].includes(saved.view) ? saved.view : 'today',
+  nav: NAVS.some((n) => n[0] === saved.nav) ? saved.nav : 'home',
+  view: ['today', 'all', 'waiting', 'done'].includes(saved.view) ? saved.view : 'all',
   account: typeof saved.account === 'string' ? saved.account : '',
   lastAccount: typeof saved.lastAccount === 'string' ? saved.lastAccount : '',
+  cal: { mode: saved.calMode === 'week' ? 'week' : 'month', cursor: M.today(), sel: M.today(), nd: false },
+  boardCol: null, navBack: null,
   q: '', open: null, arch: null, older: null, flash: null,
 };
-function saveUi() { try { localStorage.setItem(UI_KEY, JSON.stringify({ view: ui.view, account: ui.account, lastAccount: ui.lastAccount })); } catch (e) { /* private mode */ } }
+function saveUi() { try { localStorage.setItem(UI_KEY, JSON.stringify({ nav: ui.nav, view: ui.view, account: ui.account, lastAccount: ui.lastAccount, calMode: ui.cal.mode })); } catch (e) { /* private mode */ } }
 
 const drafts = new Map();   // an update you started typing, kept per task while the page is open
 let D = null;               // the task page that is open: its fields and state
@@ -40,7 +48,7 @@ function scopeTasks() {
 }
 function people() {
   const set = new Map();
-  for (const t of allTasks()) { const n = (t.waitingOn || '').trim(); if (n && !set.has(n.toLowerCase())) set.set(n.toLowerCase(), n); }
+  for (const t of allTasks()) for (const raw of [t.waitingOn, t.assignee]) { const n = (raw || '').trim(); if (n && !set.has(n.toLowerCase())) set.set(n.toLowerCase(), n); }
   return [...set.values()].sort((a, b) => a.localeCompare(b));
 }
 
@@ -48,6 +56,7 @@ function people() {
 
 function renderHeader() {
   const d = new Date();
+  $('view-title').textContent = ui.q.trim() ? 'Search' : (NAVS.find((n) => n[0] === ui.nav) || NAVS[0])[3];
   $('today-line').textContent = `${DAY_NAMES[d.getDay()]} ${d.getDate()} ${MONTH_NAMES[d.getMonth()]}`;
   const labels = {
     local: ['This device only', 'is-local'], syncing: [S.lastSync ? 'Synced' : 'Loading', S.lastSync ? 'is-ok' : 'is-busy'], idle: ['Synced', 'is-ok'],
@@ -87,23 +96,83 @@ function banner(tone, text, actions) {
     h('div', { class: 'banner-acts' }, actions.map(([label, run]) => h('button', { type: 'button', class: 'link-btn', onclick: run }, label))));
 }
 
-/* ---------- the four numbers ---------- */
+/* ---------- moving between the four screens ---------- */
 
-function renderStats() {
-  const c = M.counts(scopeTasks());
-  const cell = (key, n, label, run, alert) => h('button', { type: 'button', class: `stat${alert && n ? ' is-alert' : ''}`, onclick: run, 'aria-label': `${label}: ${n}` },
-    h('b', { dataset: { stat: key } }, String(n)), h('span', {}, label));
-  $('stats').replaceChildren(
-    cell('overdue', c.overdue, 'Overdue', () => goSection('overdue'), true),
-    cell('today', c.today, 'Due today', () => goSection('today')),
-    cell('doing', c.doing, 'In progress', () => goSection('doing')),
-    cell('waiting', c.waiting, 'Waiting', () => setView('waiting')));
-}
-function goSection(key) {
+function scrollTop() { window.scrollTo(0, 0); $('main-col').scrollTop = 0; }
+
+function go(nav, opts = {}) {
   clearSearch();
-  setView('today');
-  const el = document.querySelector(`[data-sec="${key}"]`);
-  if (el) el.scrollIntoView({ block: 'start', behavior: 'smooth' });
+  ui.nav = nav; ui.navBack = null;
+  if (opts.col) ui.boardCol = opts.col;
+  saveUi();
+  renderAll();
+  scrollTop();
+}
+// Open the list on one of its tabs, and jump to a section of it if asked.
+function goList(view, sec) {
+  clearSearch();
+  ui.nav = 'list'; ui.navBack = null; ui.view = view;
+  saveUi();
+  renderAll();
+  const el = sec ? document.querySelector(`[data-sec="${sec}"]`) : null;
+  if (el) el.scrollIntoView({ block: 'start' }); else scrollTop();
+}
+function goCalendar(date) {
+  clearSearch();
+  ui.nav = 'calendar'; ui.navBack = null; ui.cal.cursor = date; ui.cal.sel = date;
+  saveUi();
+  renderAll();
+  scrollTop();
+}
+function filterAccount(id) {
+  clearSearch();
+  ui.account = id; ui.nav = 'list'; ui.navBack = null; ui.view = 'all';
+  saveUi();
+  renderAll();
+  scrollTop();
+}
+function searchFor(text) {
+  $('search-row').hidden = false;
+  $('search-input').value = text;
+  setQuery(text);
+  scrollTop();
+}
+// Search results show in the list, whichever screen you were on. Closing the search takes you back.
+function setQuery(text) {
+  ui.q = text;
+  if (ui.q.trim() && ui.nav !== 'list') { ui.navBack = ui.nav; ui.nav = 'list'; }
+  if (!ui.q.trim() && ui.navBack) { ui.nav = ui.navBack; ui.navBack = null; }
+  renderAll();
+}
+
+function renderNav() {
+  const btn = ([key, label, ic]) => h('button', { type: 'button', class: `nav-b${ui.nav === key ? ' is-on' : ''}`, 'aria-current': ui.nav === key ? 'page' : null, dataset: { nav: key }, onclick: () => go(key) }, icon(ic, 22), h('span', {}, label));
+  $('side-nav').replaceChildren(...NAVS.map(btn));
+  $('tabbar').replaceChildren(...NAVS.map(btn));
+  for (const [key] of NAVS) $(`view-${key}`).hidden = ui.nav !== key;
+}
+
+// What the dashboard, the board and the calendar may ask of this file.
+const drag = { id: null };   // the task being dragged on the board or the calendar
+const ctx = {
+  ui, drag,
+  tasks: () => scopeTasks(), all: () => allTasks(), accounts: () => accounts(), accountById: (id) => accountById(id), knownAccount: (t) => knownAccount(t),
+  row: (t, opts) => row(t, opts || {}),
+  openTask: (id) => openTask(id), toggleDone: (id) => toggleDone(id), moveTask: (id, status) => setStatusOf(id, status), setDue: (id, date) => setDue(id, date),
+  newTask: (pre) => openNewTask(pre), go, goList, goCalendar, filterAccount, search: searchFor,
+  redraw: () => renderView(), saveUi: () => saveUi(), canDrag: () => !touch(),
+};
+
+function renderView() {
+  // Only the screen you are on is kept in the page.
+  if (ui.nav !== 'home') $('view-home').replaceChildren();
+  if (ui.nav !== 'board') $('view-board').replaceChildren();
+  if (ui.nav !== 'calendar') $('view-calendar').replaceChildren();
+  if (ui.nav !== 'list') $('list').replaceChildren();
+  if (ui.nav === 'home') renderHome($('view-home'), ctx);
+  else if (ui.nav === 'board') renderBoard($('view-board'), ctx);
+  else if (ui.nav === 'calendar') renderCalendar($('view-calendar'), ctx);
+  else { renderTabs(); renderList(); }
 }
 
 /* ---------- views and the account filter ---------- */
@@ -112,7 +181,7 @@ function setView(v) { ui.view = v; saveUi(); renderTabs(); renderList(); }
 
 function renderTabs() {
   const c = M.counts(scopeTasks());
-  const tab = (v, label, n) => h('button', { type: 'button', role: 'tab', class: `tab${ui.view === v ? ' is-on' : ''}`, 'aria-selected': ui.view === v ? 'true' : 'false', dataset: { view: v }, onclick: () => { clearSearch(); setView(v); } },
+  const tab = (v, label, n) => h('button', { type: 'button', role: 'tab', class: `tab${ui.view === v ? ' is-on' : ''}`, 'aria-selected': ui.view === v ? 'true' : 'false', dataset: { view: v }, onclick: () => { ui.navBack = null; clearSearch(); ui.view = v; saveUi(); renderAll(); } },
     label, n !== undefined ? h('small', {}, String(n)) : null);
   $('tabs').replaceChildren(tab('today', 'Today'), tab('all', 'All', c.open), tab('waiting', 'Waiting', c.waiting), tab('done', 'Done'));
 }
@@ -209,45 +278,64 @@ function renderList() {
 function row(t, { showAccount, since, doneDates }) {
   const acc = accountById(t.account);
   const done = t.status === 'done';
-  const due = !done ? M.dueInfo(t.due) : null;
   const last = M.lastNote(t);
   const notes = M.noteCount(t);
   const files = M.taskFiles(t).length;
+  const who = (t.assignee || '').trim();
   const meta = [];
   if (showAccount && acc) meta.push(h('span', { class: 'tag' }, h('i', { class: 'sw', style: { background: acc.color } }), acc.name));
-  if (due) meta.push(h('span', { class: `due is-${due.tone}` }, due.text));
+  const due = dueBadge(t);
+  if (due) meta.push(due);
+  const pr = done ? null : prioChip(t);
+  if (pr) meta.push(pr);
   if (doneDates && t.doneAt) meta.push(h('span', {}, `Done ${M.fmtDate(M.ymd(new Date(t.doneAt)))}`));
   if (t.status === 'waiting') {
-    const who = (t.waitingOn || '').trim();
+    const name = (t.waitingOn || '').trim();
     const days = t.statusAt ? Math.max(0, Math.floor((Date.now() - t.statusAt) / 86400000)) : 0;
-    const label = since ? (days ? `${days} ${days === 1 ? 'day' : 'days'}` : 'Since today') : (who ? `Waiting on ${who}` : 'Waiting');
+    const label = since ? (days ? `${days} ${days === 1 ? 'day' : 'days'}` : 'Since today') : (name ? `Waiting on ${name}` : 'Waiting');
     meta.push(h('span', { class: 'tag' }, icon('clock', 14), label));
   }
+  const pg = progressBit(t);
+  if (pg) meta.push(pg);
   if (t.repeat && !done) meta.push(h('span', { class: 'tag', title: M.REPEATS[t.repeat] }, icon('repeat', 14), t.repeat === 'workday' ? 'Workdays' : t.repeat === 'weekly' ? 'Weekly' : 'Monthly'));
   if (notes) meta.push(h('span', { class: 'tag', title: 'Updates' }, icon('note', 14), String(notes)));
   if (files) meta.push(h('span', { class: 'tag', title: 'Files' }, icon('clip', 14), String(files)));
+  if (who) meta.push(avatar(who));
   const snippet = last ? (last.text || (last.files || []).map((f) => f.name).join(', ')).replace(/\s+/g, ' ') : '';
-  return h('div', { class: `row${ui.open === t.id ? ' is-open' : ''}${done ? ' is-done' : ''}`, dataset: { id: t.id } },
+  return h('div', { class: `row${ui.open === t.id ? ' is-open' : ''}${done ? ' is-done' : ''}`, dataset: { id: t.id }, style: { borderLeftColor: acc ? acc.color : '#BEC4C9' } },
     h('button', { type: 'button', class: 'ring-btn', 'aria-label': done ? `Mark not done: ${t.title}` : `Mark done: ${t.title}`, onclick: () => toggleDone(t.id) }, ring(t.status)),
     h('button', { type: 'button', class: 'row-main', onclick: () => openTask(t.id) },
-      h('span', { class: 'row-title', dir: 'auto' }, t.priority && !done ? h('span', { class: 'prio', title: 'High priority' }, icon('flag', 15)) : null, t.title || 'Untitled'),
+      h('span', { class: 'row-title', dir: 'auto' }, t.title || 'Untitled'),
       meta.length ? h('span', { class: 'row-meta' }, meta) : null,
       snippet ? h('span', { class: 'row-last', dir: 'auto' }, h('time', {}, `${M.ago(last.at)}  `), snippet) : null));
 }
 
-function toggleDone(id) {
-  const t = S.data.tasks[id];
-  if (!t || t.gone) return;
+// A repeating task that is ticked before its date asks first. Its next copy lands where the
+// finished one was, so without this a second tap would finish next week's copy as well.
+async function okToFinish(t) {
+  if (!t.repeat || !t.due || t.due <= M.today()) return true;
+  return ask({ title: 'Not due yet', text: `This one is due ${M.fmtDate(t.due)}. Mark it done now?`, ok: 'Mark done', cancel: 'Not yet' });
+}
+
+// Change a task's status, say what happened, and offer Undo.
+async function setStatusOf(id, status) {
+  let t = S.data.tasks[id];
+  if (!t || t.gone || t.status === status) return;
   const prev = t.status;
+  if (status === 'done' && !(await okToFinish(t))) return;
+  t = S.data.tasks[id];
+  if (!t || t.gone || t.status !== prev) return;      // it changed while the question was open
   const prevDoneAt = t.doneAt || 0;
-  let stamp = 0, spawned = null;
+  let stamp = 0, spawned = null, nextDue = '';
   store.mutate((d, now) => {
     stamp = now;
     const x = d.tasks[id];
-    if (prev === 'done') M.setStatus(x, 'todo', now);
-    else { const next = M.completeTask(d, x, now); spawned = next ? next.id : null; }
+    if (status === 'done') { const next = M.completeTask(d, x, now); if (next) { spawned = next.id; nextDue = next.due; } }
+    else M.setStatus(x, status, now);
   });
-  toast(prev === 'done' ? 'Moved back to To do' : spawned ? 'Done. The next one is in your list.' : 'Marked done', {
+  const text = status === 'done' ? (spawned ? `Done. The next one is due ${M.fmtDate(nextDue)}.` : 'Marked done')
+    : status === 'todo' && prev === 'done' ? 'Moved back to To do' : `Moved to ${M.STATUS_LABEL[status]}`;
+  toast(text, {
     action: 'Undo',
     onAction: () => store.mutate((d, now) => {
       const x = d.tasks[id];
@@ -258,6 +346,18 @@ function toggleDone(id) {
       if (spawned && d.tasks[spawned] && !d.tasks[spawned].gone) { d.tasks[spawned] = M.tombstone(d.tasks[spawned], 'deleted', now); M.setField(x, 'spawned', 0, now); }
     }),
   });
+}
+function toggleDone(id) {
+  const t = S.data.tasks[id];
+  return t && !t.gone ? setStatusOf(id, t.status === 'done' ? 'todo' : 'done') : undefined;
+}
+
+function setDue(id, date) {
+  const t = S.data.tasks[id];
+  if (!t || t.gone || (t.due || '') === date) return;
+  const prev = t.due || '';
+  store.mutate((d, now) => { M.setField(d.tasks[id], 'due', date, now); });
+  toast(`Due ${M.fmtDate(date)}`, { action: 'Undo', onAction: () => store.mutate((d, now) => { const x = d.tasks[id]; if (x && !x.gone) M.setField(x, 'due', prev, now); }) });
 }
 
 /* ---------- adding and searching ---------- */
@@ -278,6 +378,7 @@ function addTask(title) {
 function clearSearch() {
   if (!ui.q && $('search-row').hidden) return;
   ui.q = ''; $('search-input').value = ''; $('search-row').hidden = true;
+  if (ui.navBack) { ui.nav = ui.navBack; ui.navBack = null; }
 }
 function openSearch() { $('search-row').hidden = false; $('search-input').focus(); }
 
@@ -322,21 +423,83 @@ function olderBlock() {
   return box;
 }
 
+/* ---------- a new task ---------- */
+
+const field = (label, control, forId) => h('div', { class: 'field' }, h('label', { for: forId }, label), control);
+
+// Three buttons: High, Medium, Low.
+function prioSeg(onPick) {
+  const seg = h('div', { class: 'seg seg-3', role: 'radiogroup', 'aria-label': 'Priority' }, [[1, 'High'], [0, 'Medium'], [-1, 'Low']].map(([v, label]) =>
+    h('button', { type: 'button', role: 'radio', class: 'seg-b', dataset: { prio: String(v) }, onclick: () => onPick(v) }, v === 1 ? icon('flag', 15) : null, h('span', {}, label))));
+  const set = (v) => { for (const b of seg.children) { const on = Number(b.dataset.prio) === v; b.classList.toggle('is-on', on); b.setAttribute('aria-checked', on ? 'true' : 'false'); } };
+  return { seg, set };
+}
+
+function quickDates() {
+  const t0 = M.today();
+  return [['Today', t0], ['Tomorrow', M.addDays(t0, 1)], [`Thu ${M.parseYmd(M.endOfWorkWeek(t0)).getDate()}`, M.endOfWorkWeek(t0)], [`Sun ${M.parseYmd(M.nextWeekStart(t0)).getDate()}`, M.nextWeekStart(t0)], ['No date', '']];
+}
+
+function openNewTask(pre = {}) {
+  const title = h('input', { id: 'nt-title', type: 'text', dir: 'auto', maxlength: '300', placeholder: 'What needs to be done?', enterkeyhint: 'done', autocomplete: 'off' });
+  const account = h('select', { id: 'nt-account' }, accounts().map((a) => h('option', { value: a.id }, a.name)), h('option', { value: '' }, 'No account'));
+  account.value = pre.account !== undefined ? pre.account
+    : ui.account === '__none' ? ''
+      : ui.account ? ui.account
+        : accountById(ui.lastAccount) ? ui.lastAccount : (accounts()[0] || {}).id || '';
+  const due = h('input', { id: 'nt-due', type: 'date' });
+  due.value = pre.due || '';
+  const quickRow = h('div', { class: 'quick', 'aria-label': 'Quick due dates' }, quickDates().map(([label, v]) =>
+    h('button', { type: 'button', class: 'chip', dataset: { due: v }, onclick: () => { due.value = v; mark(); } }, label)));
+  const mark = () => { for (const b of quickRow.children) b.classList.toggle('is-on', b.dataset.due === due.value); };
+  due.addEventListener('change', mark);
+  let prio = pre.priority || 0;
+  const pseg = prioSeg((v) => { prio = v; pseg.set(v); });
+  const who = h('input', { id: 'nt-who', type: 'text', dir: 'auto', list: 'people-list', autocomplete: 'off', placeholder: 'Me' });
+  const msg = h('p', { class: 'form-msg', role: 'alert' });
+  const form = h('form', { class: 'nt', autocomplete: 'off', onsubmit: (e) => {
+    e.preventDefault();
+    const name = title.value.replace(/\s+/g, ' ').trim();
+    if (!name) { msg.textContent = 'Give the task a name.'; title.focus(); return; }
+    const props = { title: name, account: account.value, due: due.value || '', priority: prio, assignee: who.value.trim() };
+    if (pre.status && pre.status !== 'todo') props.status = pre.status;
+    let id = null;
+    store.mutate((d, now) => { const t = M.newTask(props, now); d.tasks[t.id] = t; id = t.id; ui.flash = t.id; });
+    ui.lastAccount = account.value;
+    saveUi();
+    closeLayer();
+    toast('Task added', { action: 'Open', onAction: () => openTask(id) });
+  } },
+    field('Task', title, 'nt-title'),
+    h('div', { class: 'fields' }, field('Account', account, 'nt-account'), field('Assigned to', who, 'nt-who')),
+    field('Due', due, 'nt-due'), quickRow,
+    h('div', { class: 'field field-prio' }, h('span', { class: 'lbl' }, 'Priority'), pseg.seg),
+    msg,
+    h('div', { class: 'btn-row' }, h('button', { type: 'button', class: 'btn', onclick: () => closeLayer() }, 'Cancel'), h('button', { type: 'submit', class: 'btn btn-red' }, 'Add task')));
+  pseg.set(prio);
+  mark();
+  $('people-list').replaceChildren(...people().map((n) => h('option', { value: n })));
+  openSheet({ title: pre.status && pre.status !== 'todo' ? `New task in ${M.STATUS_LABEL[pre.status]}` : 'New task', body: form });
+  title.focus();
+}
+
 /* ---------- the task page ---------- */
 
 function showDetail() {
   const wasOpen = $('detail-col').classList.contains('is-open');
   $('detail-col').classList.add('is-open');
-  if (!wide()) document.body.classList.add('no-scroll');
+  $('app').classList.add('has-detail');
+  document.body.classList.add('no-scroll');
   if (!wasOpen) openLayer(hideDetail);
 }
 function hideDetail() {
   if (D) flushFields();
   D = null; ui.open = null; ui.arch = null;
   $('detail-col').classList.remove('is-open');
+  $('app').classList.remove('has-detail');
   document.body.classList.remove('no-scroll');
   renderEmptyDetail();
-  renderList();
+  renderView();
 }
 function renderEmptyDetail() {
   $('detail-col').replaceChildren(h('div', { class: 'detail-empty' }, h('p', { class: 'empty-t' }, 'Pick a task'), h('p', {}, 'Its updates and files open here.')));
@@ -347,9 +510,9 @@ function openTask(id) {
   if (!t || t.gone) return;
   if (D) flushFields();
   ui.open = id; ui.arch = null;
+  showDetail();          // shown first, so the title and notes can be sized to their text
   buildDetail(t);
-  showDetail();
-  renderList();
+  renderView();
 }
 
 function autosize(el) { el.style.height = 'auto'; el.style.height = `${el.scrollHeight + 2}px`; }
@@ -363,7 +526,7 @@ function setF(k, v) {
 }
 function flushFields() {
   if (!D || D.readOnly) return;
-  D.saveTitle.flush(); D.saveNotes.flush(); D.saveWho.flush();
+  D.saveTitle.flush(); D.saveNotes.flush(); D.saveWho.flush(); D.saveAssignee.flush();
 }
 
 function buildDetail(t) {
@@ -375,10 +538,26 @@ function buildDetail(t) {
   const due = h('input', { id: 'f-due', type: 'date', onchange: () => setF('due', due.value || '') });
   const who = h('input', { id: 'f-who', type: 'text', dir: 'auto', list: 'people-list', autocomplete: 'off', placeholder: 'Name' });
   const repeat = h('select', { id: 'f-repeat', onchange: () => setF('repeat', repeat.value) }, Object.entries(M.REPEATS).map(([v, label]) => h('option', { value: v }, label)));
-  const prio = h('button', { type: 'button', class: 'prio-btn', 'aria-pressed': 'false', onclick: () => { const cur = S.data.tasks[id]; if (cur && !cur.gone) setF('priority', cur.priority ? 0 : 1); } }, icon('flag', 16), 'High priority');
-  const t0 = M.today();
-  const quick = [['Today', t0], ['Tomorrow', M.addDays(t0, 1)], [`Thu ${M.parseYmd(M.endOfWorkWeek(t0)).getDate()}`, M.endOfWorkWeek(t0)], [`Sun ${M.parseYmd(M.nextWeekStart(t0)).getDate()}`, M.nextWeekStart(t0)], ['No date', '']];
-  const quickRow = h('div', { class: 'quick', 'aria-label': 'Quick due dates' }, quick.map(([label, v]) => h('button', { type: 'button', class: 'chip', dataset: { due: v }, onclick: () => setF('due', v) }, label)));
+  const pseg = prioSeg((v) => setF('priority', v));
+  const assignee = h('input', { id: 'f-assignee', type: 'text', dir: 'auto', list: 'people-list', autocomplete: 'off', placeholder: 'Me' });
+  const quickRow = h('div', { class: 'quick', 'aria-label': 'Quick due dates' }, quickDates().map(([label, v]) => h('button', { type: 'button', class: 'chip', dataset: { due: v }, onclick: () => setF('due', v) }, label)));
+  const progBar = h('i', {});
+  const progText = h('b', {});
+  const progNote = h('p', { class: 'muted' });
+  const range = h('input', { id: 'f-progress', type: 'range', min: '0', max: '100', step: '10', 'aria-label': 'Progress in percent' });
+  range.addEventListener('input', () => { progText.textContent = `${range.value}%`; progBar.style.width = `${range.value}%`; });
+  range.addEventListener('change', () => setProgress(id, Number(range.value)));
+  const subsEl = h('div', { class: 'subs' });
+  const subsCount = h('small', {});
+  const subInput = h('input', { id: 'sub-input', type: 'text', dir: 'auto', maxlength: '200', placeholder: 'Add a subtask', 'aria-label': 'Add a subtask', enterkeyhint: 'done', autocomplete: 'off' });
+  const subForm = h('form', { class: 'sub-add', autocomplete: 'off', onsubmit: (e) => {
+    e.preventDefault();
+    const v = subInput.value.replace(/\s+/g, ' ').trim();
+    if (!v) return;
+    subInput.value = '';
+    store.mutate((d, now) => { const x = d.tasks[id]; if (x && !x.gone) M.addSub(x, v, now); });
+    subInput.focus();
+  } }, subInput, h('button', { type: 'submit', class: 'btn' }, 'Add'));
   const notes = h('textarea', { id: 'f-notes', class: 'd-notes', rows: 2, dir: 'auto', placeholder: 'Background, contract clause, who asked' });
   const comp = h('textarea', { class: 'comp-text', rows: 2, dir: 'auto', 'aria-label': 'New update', placeholder: 'Write an update: what happened, what is next' });
   const pendEl = h('div', { class: 'pending' });
@@ -390,6 +569,7 @@ function buildDetail(t) {
   const saveTitle = debounce(() => { const v = title.value.replace(/\s*\n\s*/g, ' ').trim(); if (v) setF('title', v); }, 600);
   const saveNotes = debounce(() => setF('notes', notes.value), 700);
   const saveWho = debounce(() => setF('waitingOn', who.value.trim()), 700);
+  const saveAssignee = debounce(() => setF('assignee', assignee.value.trim()), 700);
   title.addEventListener('input', () => { autosize(title); saveTitle(); });
   title.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); title.blur(); } });
   title.addEventListener('blur', () => { saveTitle.flush(); const cur = S.data.tasks[id]; if (cur && !cur.gone && !title.value.trim()) { title.value = cur.title; autosize(title); } });
@@ -398,6 +578,9 @@ function buildDetail(t) {
   who.addEventListener('input', saveWho);
   who.addEventListener('change', () => saveWho.flush());
   who.addEventListener('blur', () => saveWho.flush());
+  assignee.addEventListener('input', saveAssignee);
+  assignee.addEventListener('change', () => saveAssignee.flush());
+  assignee.addEventListener('blur', () => saveAssignee.flush());
   comp.addEventListener('input', () => { autosize(comp); drafts.set(id, comp.value); });
   comp.addEventListener('keydown', (e) => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); postUpdate(); } });
   comp.addEventListener('paste', (e) => { const files = e.clipboardData && e.clipboardData.files; if (files && files.length) { e.preventDefault(); addPending(files); } });
@@ -406,11 +589,14 @@ function buildDetail(t) {
     h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Back to the list', onclick: () => closeLayer() }, icon(wide() ? 'close' : 'back', 22)),
     h('span', { class: 'detail-top-t' }, 'Task'),
     h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Task options', onclick: (e) => taskMenu(e.currentTarget) }, icon('more', 22)));
-  const field = (label, control, forId) => h('div', { class: 'field' }, h('label', { for: forId }, label), control);
   const body = h('div', { class: 'detail-scroll' },
     title, seg,
-    h('div', { class: 'fields' }, field('Account', account, 'f-account'), field('Due', due, 'f-due'), field('Waiting on', who, 'f-who'), field('Repeat', repeat, 'f-repeat')),
-    quickRow, prio,
+    h('div', { class: 'field field-prio' }, h('span', { class: 'lbl' }, 'Priority'), pseg.seg),
+    h('div', { class: 'fields' }, field('Account', account, 'f-account'), field('Assigned to', assignee, 'f-assignee'), field('Due', due, 'f-due'), field('Repeat', repeat, 'f-repeat')),
+    quickRow,
+    h('div', { class: 'field field-who' }, h('label', { for: 'f-who' }, 'Waiting on'), who),
+    h('section', { class: 'prog' }, h('div', { class: 'sec-t' }, h('h2', {}, 'Progress'), progText), h('div', { class: 'prog-bar' }, progBar), range, progNote),
+    h('section', { class: 'subsec' }, h('div', { class: 'sec-t' }, h('h2', {}, 'Subtasks'), subsCount), subsEl, subForm),
     h('div', { class: 'field field-notes' }, h('label', { for: 'f-notes' }, 'Notes'), notes),
     h('section', { class: 'updates' },
       h('h2', {}, 'Updates', count),
@@ -422,7 +608,7 @@ function buildDetail(t) {
   col.ondragleave = () => col.classList.remove('is-drop');
   col.ondrop = (e) => { col.classList.remove('is-drop'); if (e.dataTransfer && e.dataTransfer.files.length) { e.preventDefault(); addPending(e.dataTransfer.files); } };
 
-  D = { id, readOnly: false, title, seg, account, due, who, repeat, prio, quickRow, notes, comp, pendEl, postBtn, attachBtn, timeline, count, pending: [], posting: false, editing: null, saveTitle, saveNotes, saveWho };
+  D = { id, readOnly: false, title, seg, account, due, who, repeat, pseg, assignee, progBar, progText, progNote, range, subsEl, subsCount, saveAssignee, quickRow, notes, comp, pendEl, postBtn, attachBtn, timeline, count, pending: [], posting: false, editing: null, saveTitle, saveNotes, saveWho };
   comp.value = drafts.get(id) || '';
   refreshDetail(true);
   body.scrollTop = 0;
@@ -445,6 +631,7 @@ function refreshDetail(first) {
   put(D.title, t.title); if (first || D.title !== act) autosize(D.title);
   put(D.notes, t.notes || ''); if (first || D.notes !== act) autosize(D.notes);
   put(D.who, t.waitingOn || '');
+  put(D.assignee, t.assignee || '');
   put(D.due, t.due || '');
   put(D.repeat, t.repeat || '');
   if (D.account !== act) {
@@ -454,7 +641,15 @@ function refreshDetail(first) {
     D.account.value = knownAccount(t);
   }
   for (const b of D.seg.children) { const on = b.dataset.status === t.status; b.classList.toggle('is-on', on); b.setAttribute('aria-checked', on ? 'true' : 'false'); }
-  D.prio.classList.toggle('is-on', !!t.priority); D.prio.setAttribute('aria-pressed', t.priority ? 'true' : 'false');
+  D.pseg.set(M.prioOf(t));
+  const sc = M.subCount(t), pct = M.progressOf(t);
+  D.progText.textContent = `${pct}%`;
+  D.progBar.style.width = `${pct}%`;
+  const manual = !sc.total && t.status !== 'done';
+  D.range.hidden = !manual;
+  if (manual && D.range !== act) D.range.value = String(pct);
+  D.progNote.textContent = t.status === 'done' ? 'This task is finished.' : sc.total ? `${sc.done} of ${sc.total} subtasks done.` : 'Slide to set how far this task is, or add subtasks and tick them.';
+  renderSubs(t);
   for (const b of D.quickRow.children) b.classList.toggle('is-on', b.dataset.due === (t.due || '') && !!t.due);
   $('people-list').replaceChildren(...people().map((n) => h('option', { value: n })));
   if (first) autosize(D.comp);
@@ -462,18 +657,67 @@ function refreshDetail(first) {
   if (first) renderPending();
 }
 
-function changeStatus(s) {
+async function changeStatus(s) {
   if (!D) return;
   const id = D.id;
+  await setStatusOf(id, s);
   const cur = S.data.tasks[id];
-  if (!cur || cur.gone || cur.status === s) return;
-  let spawned = null;
+  if (s === 'waiting' && D && D.id === id && cur && cur.status === 'waiting' && !D.who.value) D.who.focus();
+}
+
+// Setting progress by hand. The first step starts the task; 100% offers to finish it.
+function setProgress(id, value) {
+  const cur = S.data.tasks[id];
+  if (!cur || cur.gone) return;
+  let started = false;
   store.mutate((d, now) => {
     const x = d.tasks[id];
-    if (s === 'done') spawned = M.completeTask(d, x, now); else M.setStatus(x, s, now);
+    M.setField(x, 'progress', value, now);
+    if (value > 0 && x.status === 'todo') { M.setStatus(x, 'doing', now); started = true; }
   });
-  if (s === 'waiting' && D && !D.who.value) D.who.focus();
-  if (spawned) toast('Done. The next one is in your list.');
+  if (value >= 100) toast('At 100%.', { action: 'Mark task done', onAction: () => setStatusOf(id, 'done') });
+  else if (started) toast('Moved to In progress');
+}
+
+function tickSub(id, subId, done) {
+  let allDone = false, started = false;
+  store.mutate((d, now) => {
+    const x = d.tasks[id];
+    if (!x || x.gone) return;
+    M.setSub(x, subId, { done: done ? 1 : 0 }, now);
+    const sc = M.subCount(x);
+    allDone = done && sc.total > 0 && sc.done === sc.total && x.status !== 'done';
+    if (done && x.status === 'todo') { M.setStatus(x, 'doing', now); started = true; }
+  });
+  if (allDone) toast('All subtasks done.', { action: 'Mark task done', onAction: () => setStatusOf(id, 'done') });
+  else if (started) toast('Moved to In progress');
+}
+
+// The checklist on the task page. A subtask you are renaming is left alone while you type.
+function renderSubs(t) {
+  const id = t.id;
+  const list = M.liveSubs(t);
+  const sc = M.subCount(t);
+  D.subsCount.textContent = sc.total ? `${sc.done} of ${sc.total} done` : '';
+  const act = document.activeElement;
+  if (act && act.tagName === 'INPUT' && D.subsEl.contains(act)) return;
+  const hadFocus = act && D.subsEl.contains(act) ? (act.closest('.sub') || {}).dataset : null;
+  if (!list.length) { D.subsEl.replaceChildren(h('p', { class: 'muted' }, 'Break the task into small steps. Ticking them fills the progress bar.')); return; }
+  D.subsEl.replaceChildren(...list.map((x) => {
+    const text = h('input', { type: 'text', dir: 'auto', class: 'sub-t', maxlength: '200', 'aria-label': 'Subtask' });
+    text.value = x.text;
+    text.addEventListener('change', () => {
+      const v = text.value.replace(/\s+/g, ' ').trim();
+      if (!v) { text.value = x.text; return; }
+      if (v !== x.text) store.mutate((d, now) => { const y = d.tasks[id]; if (y && !y.gone) M.setSub(y, x.id, { text: v }, now); });
+    });
+    text.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); text.blur(); } });
+    return h('div', { class: `sub${x.done ? ' is-done' : ''}`, dataset: { sub: x.id } },
+      h('button', { type: 'button', class: 'sub-tick', role: 'checkbox', 'aria-checked': x.done ? 'true' : 'false', 'aria-label': `${x.done ? 'Untick' : 'Tick'}: ${x.text}`, onclick: () => tickSub(id, x.id, !x.done) }, x.done ? icon('check', 16) : null),
+      text,
+      h('button', { type: 'button', class: 'icon-btn is-sm', 'aria-label': `Remove subtask: ${x.text}`, onclick: () => store.mutate((d, now) => { const y = d.tasks[id]; if (y && !y.gone) M.removeSub(y, x.id, now); }) }, icon('close', 16)));
+  }));
+  if (hadFocus && hadFocus.sub) { const again = D.subsEl.querySelector(`.sub[data-sub="${hadFocus.sub}"] .sub-tick`); if (again) again.focus({ preventScroll: true }); }
 }
 
 /* ---------- updates and attached files ---------- */
@@ -629,9 +873,10 @@ async function openFile(f) {
   const kind = fileKind(f);
   if (kind === 'image') area.replaceChildren(h('img', { src: url, alt: f.name }));
   else if (kind === 'mail') {
+    // The buttons below do not wait for the preview: a damaged email can take a while to give up.
     area.replaceChildren(h('p', { class: 'muted' }, 'Reading the email'));
-    try { const mail = await import('./mail.js'); area.replaceChildren(await mail.render(blob, f.name)); }
-    catch (e) { area.replaceChildren(h('p', { class: 'muted' }, 'This email cannot be shown here. Download it and open it in Outlook.')); }
+    import('./mail.js').then((mail) => mail.render(blob, f.name)).then((el) => area.replaceChildren(el))
+      .catch(() => area.replaceChildren(h('p', { class: 'muted' }, 'This email cannot be shown here. Download it and open it in Outlook.')));
   } else area.replaceChildren(h('div', { class: 'file-big' }, icon('file', 40), h('p', {}, viewable(f) ? 'Ready to open.' : 'Ready. Download it, or share it to open in another app.')));
   const file = new File([blob], f.name, { type: store.typeOf(f) });
   if (viewable(f)) {
@@ -683,7 +928,8 @@ function openMenu() {
     item('download', 'Download a backup', 'Everything as one .json file', () => saveBlob(new Blob([store.backupText()], { type: 'application/json' }), `my-tasks-backup-${M.today()}.json`)),
     store.connected() ? item('phone', 'Connect another device', 'Show a code or link for your phone or laptop', openDeviceSheet) : null,
     item('sync', store.connected() ? 'Sync and connection' : 'Connect GitHub', store.connected() ? S.cfg.repo : 'Sync between devices and attach files', store.connected() ? openSyncSheet : () => openSetup()),
-    item('note', 'How it works', 'A one-minute guide', openHelp));
+    item('note', 'How it works', 'A one-minute guide', openHelp),
+    h('p', { class: 'muted menu-ver' }, 'My Tasks, version 2.0'));
   openSheet({ title: 'Menu', body });
 }
 
@@ -806,37 +1052,41 @@ function openHelp() {
   const li = (b, t) => h('li', {}, h('b', {}, b), ' ', t);
   openSheet({ title: 'How it works', wide: true, body: h('div', { class: 'help' },
     h('ul', {},
-      li('Add.', 'Type in the box and press Add. From Today the task is due today.'),
-      li('Open.', 'Tap a task to set its account, due date, who you are waiting on, and to write updates.'),
-      li('Update.', 'Each update is stamped with the time. Attach emails, Word files, PDFs or photos up to 25 MB each. On a computer you can also drop files on the task or paste a screenshot.'),
-      li('Finish.', 'Tap the circle. A repeating task puts its next copy in the list.'),
-      li('Track.', 'Today shows overdue, due today and in progress. Waiting groups tasks by the person you are waiting on, oldest first.'),
+      li('Add.', 'Press the red plus (New task on a computer). Give the task a name, an account, a due date, a priority and a person.'),
+      li('Dashboard.', 'Shows what is late and what is due today, with charts of your open tasks by status, account and person. Tap a number or a bar to see those tasks.'),
+      li('Board.', 'Four columns: To do, In progress, Waiting, Done. Use the three dots on a card to move it. On a computer you can also drag the card.'),
+      li('Calendar.', 'Month or week. Tap a day to see what is due and to add a task for it. On a computer, drag a task to another day to change its date.'),
+      li('List.', 'Today, All, Waiting and Done. Type in the box at the top for a quick task.'),
+      li('Task page.', 'Tap a task to open it. Add subtasks and tick them, and the progress bar fills by itself. Write updates and attach emails, Word files, PDFs or photos up to 25 MB each.'),
+      li('Finish.', 'Tap the circle. A repeating task then adds its next copy, and asks first if you tick a copy before its date.'),
       li('Report.', 'Menu, Copy week summary gives a text you can paste into an email. Export to Excel gives every task.'),
       li('Sync.', 'Changes save to your private GitHub repo and show on your other devices within about 15 seconds. Without a connection they wait on the device and go up later.'),
-      li('Older tasks.', 'Tasks finished more than 30 days ago move to Done, Show older finished tasks.'),
+      li('Older tasks.', 'Tasks finished more than 30 days ago move to List, Done, Show older finished tasks.'),
       li('Home Screen.', 'On the phone, use the browser menu to add this page to the Home Screen. It then opens like an app.'))) });
 }
 
 /* ---------- drawing everything ---------- */
 
 function renderAll() {
-  renderHeader(); renderBanner(); renderStats(); renderTabs(); renderChips(); renderList(); refreshDetail();
+  renderHeader(); renderBanner(); renderNav(); renderChips(); renderView(); refreshDetail();
 }
 
 function wire() {
   $('add-form').addEventListener('submit', (e) => { e.preventDefault(); const inp = $('add-input'); addTask(inp.value); inp.value = ''; if (!touch()) inp.focus(); });
-  $('search-btn').addEventListener('click', () => { if ($('search-row').hidden) openSearch(); else { clearSearch(); renderList(); } });
-  $('search-close').addEventListener('click', () => { clearSearch(); renderList(); });
-  $('search-input').addEventListener('input', debounce(() => { ui.q = $('search-input').value; renderList(); }, 150));
+  $('search-btn').addEventListener('click', () => { if ($('search-row').hidden) openSearch(); else { clearSearch(); renderAll(); } });
+  $('search-close').addEventListener('click', () => { clearSearch(); renderAll(); });
+  $('search-input').addEventListener('input', debounce(() => setQuery($('search-input').value), 150));
+  $('fab').addEventListener('click', () => openNewTask({}));
+  $('side-new').addEventListener('click', () => openNewTask({}));
   $('menu-btn').addEventListener('click', openMenu);
   $('sync-btn').addEventListener('click', () => (store.connected() ? openSyncSheet() : openSetup()));
   $('file-input').addEventListener('change', (e) => { addPending(e.target.files); e.target.value = ''; });
-  window.matchMedia('(min-width: 960px)').addEventListener('change', () => { document.body.classList.toggle('no-scroll', !wide() && $('detail-col').classList.contains('is-open')); });
   document.addEventListener('keydown', (e) => {
     const typing = /^(INPUT|TEXTAREA|SELECT)$/.test((e.target && e.target.tagName) || '');
     if (e.key === 'Escape' && !typing && layerCount() && !document.querySelector('.overlay') && !document.querySelector('.menu')) { closeLayer(); return; }
     if (typing || e.ctrlKey || e.metaKey || e.altKey || document.querySelector('.overlay')) return;
-    if (e.key === 'n') { e.preventDefault(); $('add-input').focus(); }
+    if (e.key === 'n') { e.preventDefault(); openNewTask({}); }
+    if (/^[1-4]$/.test(e.key)) { e.preventDefault(); go(NAVS[Number(e.key) - 1][0]); }
     if (e.key === '/') { e.preventDefault(); openSearch(); }
   });
   // A new day: redraw so Today and Overdue are right.
@@ -852,7 +1102,11 @@ function start() {
   renderAll();
   if (S.pendingSetup) handleSetupLink();
   else if (!S.cfg && !M.hasContent(S.data)) openSetup();
-  if ('serviceWorker' in navigator && window.isSecureContext) navigator.serviceWorker.register('sw.js').catch(() => {});
+  if ('serviceWorker' in navigator && window.isSecureContext) {
+    // The service worker asks which version this page runs, so it can reload pages left on an older one.
+    navigator.serviceWorker.addEventListener('message', (e) => { if (e.data && e.data.type === 'version?' && e.ports && e.ports[0]) e.ports[0].postMessage({ v: 2 }); });
+    navigator.serviceWorker.register('sw.js').catch(() => {});
+  }
 }
 
 start();

@@ -128,8 +128,8 @@ test('merge fuzz: three devices doing random things settle on the same data', ()
       const t = d.tasks[id];
       const now = clock + Math.floor(r() * 3);            // equal times do happen: the tie-break must hold
       clock += Math.floor(r() * 2);
-      const op = Math.floor(r() * 10);
-      if (op >= 8) { sync(i); continue; }
+      const op = Math.floor(r() * 13);
+      if (op === 8 || op === 9) { sync(i); continue; }
       if (!t) continue;
       if (t.gone) { if (op === 0) { const nt = mk({ title: 'new ' + step }, now); d.tasks[nt.id] = nt; ids.push(nt.id); } continue; }
       if (op === 0) M.setField(t, 'title', 'title ' + step, now);
@@ -140,6 +140,9 @@ test('merge fuzz: three devices doing random things settle on the same data', ()
       else if (op === 5) M.setField(t, 'due', '2026-12-' + String(10 + Math.floor(r() * 15)), now);
       else if (op === 6) { const us = Object.values(t.updates).filter((u) => !u.gone); if (us.length) M.editUpdate(t, us[0].id, 'edit ' + step, now); }
       else if (op === 7) { d.settings.accounts.push({ id: 'a' + step, name: 'acc' + step, color: '#000' }); d.settings.updatedAt = now; }
+      else if (op === 10) M.addSub(t, 'step ' + step, now);
+      else if (op === 11) { const ss = M.liveSubs(t); if (ss.length) M.setSub(t, ss[Math.floor(r() * ss.length)].id, { done: r() < 0.5 ? 1 : 0 }, now); else M.setField(t, 'assignee', 'P' + step, now); }
+      else if (op === 12) { const ss = M.liveSubs(t); if (ss.length) M.removeSub(t, ss[0].id, now); else M.setField(t, 'progress', Math.floor(r() * 11) * 10, now); }
     }
     // Merging is the same whichever side comes first.
     for (let a = 0; a < 3; a++) for (let b = 0; b < 3; b++) assert.equal(M.stable(M.mergeData(devs[a], devs[b])), M.stable(M.mergeData(devs[b], devs[a])), 'seed ' + seed + ': order matters');
@@ -158,18 +161,21 @@ test('merge fuzz: without deletes, every edit and every update survives', () => 
     const r = rng(seed * 7919);
     const base = M.emptyData(); const t0 = mk({ title: 'base' }, 1000); base.tasks[t0.id] = t0;
     const a = M.clone(base), b = M.clone(base);
-    const texts = []; const lastField = {};
+    const texts = []; const steps = []; const lastField = {};
     let clock = 2000;
     for (let step = 0; step < 30; step++) {
       const d = r() < 0.5 ? a : b; const t = d.tasks[t0.id]; const now = ++clock;
-      const op = Math.floor(r() * 4);
+      const op = Math.floor(r() * 6);
       if (op === 0) { M.addUpdate(t, { text: 'n' + step }, now); texts.push('n' + step); }
+      else if (op === 4) { M.addSub(t, 's' + step, now); steps.push('s' + step); }
+      else if (op === 5) { M.setField(t, 'assignee', 'A' + step, now); lastField.assignee = 'A' + step; }
       else if (op === 1) { M.setField(t, 'title', 'T' + step, now); lastField.title = 'T' + step; }
       else if (op === 2) { M.setField(t, 'notes', 'N' + step, now); lastField.notes = 'N' + step; }
       else { M.setField(t, 'waitingOn', 'W' + step, now); lastField.waitingOn = 'W' + step; }
     }
     const m = M.mergeData(a, b).tasks[t0.id];
     assert.deepEqual(M.liveUpdates(m).map((u) => u.text).sort(), texts.slice().sort(), 'seed ' + seed + ': an update was lost');
+    assert.deepEqual(M.liveSubs(m).map((x) => x.text).sort(), steps.slice().sort(), 'seed ' + seed + ': a subtask was lost');
     for (const [k, v] of Object.entries(lastField)) assert.equal(m[k], v, 'seed ' + seed + ': newest ' + k + ' lost');
   }
 });
@@ -250,6 +256,168 @@ test('copy as text and week summary read sensibly', () => {
   const txt = M.taskText(d, a, new Date(now));
   assert.ok(txt.includes('Status: In progress | Account: North field'));
   assert.ok(/- Sat 19 Dec, 12:00: Draft sent for review/.test(txt), txt);
+});
+
+/* ---------- version 2: priority levels, assigned person, progress, subtasks, dashboard ---------- */
+
+test('priority: High, Medium, Low; data from the first version still reads right', () => {
+  const t = (p) => { const x = M.newTask({ title: 'p' + p }, 1000); x.priority = p; return x; };
+  assert.equal(M.PRIORITY_LABEL[M.prioOf(t(1))], 'High');      // the old "high priority" flag
+  assert.equal(M.PRIORITY_LABEL[M.prioOf(t(0))], 'Medium');    // the old default
+  assert.equal(M.PRIORITY_LABEL[M.prioOf(t(-1))], 'Low');
+  assert.equal(M.prioOf({}), 0);
+  assert.equal(M.prioOf({ priority: true }), 1);
+  assert.equal(M.prioOf({ priority: 'junk' }), 0);
+  const order = [t(-1), t(1), t(0)].sort(M.cmpOpen).map((x) => M.prioOf(x));
+  assert.deepEqual(order, [1, 0, -1]);
+});
+
+test('subtasks: add, tick, rename, remove; they drive the progress', () => {
+  const t = M.newTask({ title: 'Monthly report' }, 1000);
+  assert.equal(M.progressOf(t), 0);
+  assert.equal(t.subs, undefined, 'a task without subtasks carries no empty list');
+  const a = M.addSub(t, 'Collect the numbers', 1001);
+  const b = M.addSub(t, 'Write the summary', 1002);
+  const c = M.addSub(t, 'Send it', 1003);
+  assert.deepEqual(M.liveSubs(t).map((x) => x.text), ['Collect the numbers', 'Write the summary', 'Send it']);
+  assert.deepEqual(M.subCount(t), { total: 3, done: 0 });
+  M.setSub(t, a, { done: 1 }, 1010);
+  assert.equal(M.progressOf(t), 33);
+  M.setSub(t, b, { text: 'Write the one-page summary' }, 1011);
+  assert.equal(M.liveSubs(t)[1].text, 'Write the one-page summary');
+  M.removeSub(t, c, 1012);
+  assert.deepEqual(M.subCount(t), { total: 2, done: 1 });
+  assert.equal(M.progressOf(t), 50);
+  assert.equal(M.activity(t), 1012, 'a subtask change counts as activity on the task');
+  M.setStatus(t, 'done', 1020);
+  assert.equal(M.progressOf(t), 100, 'a finished task is at 100%');
+});
+
+test('progress without subtasks is the number you set, kept between 0 and 100', () => {
+  const t = M.newTask({ title: 'x' }, 1000);
+  M.setField(t, 'progress', 40, 1001); assert.equal(M.progressOf(t), 40);
+  M.setField(t, 'progress', 250, 1002); assert.equal(M.progressOf(t), 100);
+  M.setField(t, 'progress', -5, 1003); assert.equal(M.progressOf(t), 0);
+  M.setField(t, 'progress', 'junk', 1004); assert.equal(M.progressOf(t), 0);
+  M.setField(t, 'progress', 70, 1005);
+  M.addSub(t, 'one step', 1006);
+  assert.equal(M.progressOf(t), 0, 'once there are subtasks, they decide');
+});
+
+test('merge: subtasks from both devices are kept; the newest change to one subtask wins', () => {
+  const base = M.emptyData(); const t = M.newTask({ title: 'shared' }, 1000); base.tasks[t.id] = t;
+  const first = M.addSub(t, 'first', 1001);
+  const lap = M.clone(base), ph = M.clone(base);
+  M.addSub(lap.tasks[t.id], 'from laptop', 2000);
+  M.addSub(ph.tasks[t.id], 'from phone', 2001);
+  M.setSub(lap.tasks[t.id], first, { text: 'first, renamed' }, 2002);
+  M.setSub(ph.tasks[t.id], first, { done: 1 }, 2003);
+  const m1 = M.mergeData(lap, ph), m2 = M.mergeData(ph, lap);
+  eq(m1, m2, 'same result whichever side merges first');
+  const subs = M.liveSubs(m1.tasks[t.id]);
+  assert.deepEqual(subs.map((x) => x.text).sort(), ['first', 'from laptop', 'from phone']);
+  assert.equal(subs.find((x) => x.id === first).done, 1, 'the later tick is kept');
+  // A removed subtask stays removed.
+  M.removeSub(lap.tasks[t.id], first, 3000);
+  assert.equal(M.liveSubs(M.mergeData(lap, ph).tasks[t.id]).some((x) => x.id === first), false);
+  // A task deleted on one device comes back if a subtask was ticked on another device after that.
+  const del = M.clone(base); del.tasks[t.id] = M.tombstone(del.tasks[t.id], 'deleted', 5000);
+  const late = M.clone(base); M.setSub(late.tasks[t.id], first, { done: 1 }, 6000);
+  assert.ok(!M.mergeData(del, late).tasks[t.id].gone, 'touched after the delete: kept');
+  const early = M.clone(base); M.setSub(early.tasks[t.id], first, { done: 1 }, 4000);
+  assert.equal(M.mergeData(del, early).tasks[t.id].gone, 'deleted', 'touched before the delete: stays deleted');
+});
+
+test('merge: assigned person and progress are fields like the others', () => {
+  const base = M.emptyData(); const t = M.newTask({ title: 'f' }, 1000); base.tasks[t.id] = t;
+  const a = M.clone(base), b = M.clone(base);
+  M.setField(a.tasks[t.id], 'assignee', 'Ali', 2000);
+  M.setField(b.tasks[t.id], 'progress', 60, 2001);
+  M.setField(b.tasks[t.id], 'assignee', 'Sara', 2002);
+  const m = M.mergeData(a, b).tasks[t.id];
+  assert.equal(m.assignee, 'Sara'); assert.equal(m.progress, 60);
+  // A copy written by the first version of the app has neither field: nothing is lost on merge.
+  const old = M.clone(base); delete old.tasks[t.id].assignee; delete old.tasks[t.id].progress; delete old.tasks[t.id].m.assignee; delete old.tasks[t.id].m.progress;
+  const m2 = M.mergeData(old, M.mergeData(a, b)).tasks[t.id];
+  assert.equal(m2.assignee, 'Sara'); assert.equal(m2.progress, 60);
+});
+
+test('repeat: the next copy keeps the person and the checklist, unticked and in order', () => {
+  const data = M.emptyData();
+  const t = M.newTask({ title: 'Weekly report', repeat: 'weekly', due: '2026-12-20', assignee: 'Ali', priority: 1 }, 1000);
+  data.tasks[t.id] = t;
+  M.addSub(t, 'Pull the stock numbers', 1001); const b = M.addSub(t, 'Update the status sheet', 1002); M.addSub(t, 'Send to the client', 1003);
+  M.setSub(t, b, { done: 1 }, 1004);
+  const next = M.completeTask(data, t, 5000, '2026-12-20');
+  assert.equal(next.due, '2026-12-27'); assert.equal(next.assignee, 'Ali'); assert.equal(M.prioOf(next), 1);
+  assert.deepEqual(M.liveSubs(next).map((x) => [x.text, x.done]), [['Pull the stock numbers', 0], ['Update the status sheet', 0], ['Send to the client', 0]]);
+  assert.equal(M.progressOf(next), 0);
+  assert.equal(M.subCount(t).done, 1, 'the finished copy keeps its own ticks');
+  assert.equal(new Set([...Object.keys(t.subs), ...Object.keys(next.subs)]).size, 6, 'the new subtasks have their own ids');
+});
+
+test('dashboard numbers: status, late, next 7 days, finished per week', () => {
+  const T = '2026-12-20';                                   // a Sunday
+  const at = (d, h = 12) => new Date(d + 'T' + String(h).padStart(2, '0') + ':00:00').getTime();
+  const mkT = (props, doneAt) => { const x = M.newTask({ title: 't', ...props }, at('2026-12-01')); if (doneAt) { x.status = 'done'; x.doneAt = doneAt; } return x; };
+  const tasks = [
+    mkT({ due: '2026-12-18' }), mkT({ due: '2026-12-10', status: 'doing' }),           // 2 late, oldest 10 Dec
+    mkT({ due: T }), mkT({ due: T, status: 'waiting', statusAt: at('2026-12-14') }),    // 2 due today
+    mkT({ due: '2026-12-22' }), mkT({ due: '2026-12-26' }), mkT({ due: '2026-12-27' }), // 22nd, 26th (Saturday), 27th is outside the 7 days
+    mkT({}),                                                                            // no date
+    mkT({ due: '2026-12-19' }, at(T, 9)), mkT({}, at('2026-12-21')),                    // finished this week
+    mkT({}, at('2026-12-19')), mkT({}, at('2026-12-13')), mkT({}, at('2026-11-15')),    // last week (2) and five weeks back
+  ];
+  const o = M.overview(tasks, T);
+  assert.equal(o.open, 8); assert.equal(o.overdue, 2); assert.equal(o.oldestDue, '2026-12-10'); assert.equal(o.today, 2);
+  assert.equal(o.todo, 6); assert.equal(o.doing, 1); assert.equal(o.waiting, 1); assert.equal(o.waitingSince, at('2026-12-14'));
+  assert.equal(o.doneWeek, 2);
+  assert.deepEqual(o.days.map((d) => d.count), [2, 0, 1, 0, 0, 0, 1]);
+  assert.deepEqual(o.days.map((d) => d.weekend), [false, false, false, false, false, true, true]);
+  assert.deepEqual(o.weeks.map((w) => w.from), ['2026-11-15', '2026-11-22', '2026-11-29', '2026-12-06', '2026-12-13', '2026-12-20']);
+  assert.deepEqual(o.weeks.map((w) => w.count), [1, 0, 0, 0, 2, 2]);
+  const empty = M.overview([], T);
+  assert.equal(empty.open, 0); assert.equal(empty.oldestDue, ''); assert.equal(empty.waitingSince, 0);
+});
+
+test('counting open tasks by account or person, with the late ones', () => {
+  const T = '2026-12-20';
+  const mkT = (props) => M.newTask({ title: 't', ...props }, 1000);
+  const tasks = [mkT({ assignee: 'Ali', due: '2026-12-01' }), mkT({ assignee: 'Ali' }), mkT({ assignee: '' , due: T }), mkT({ assignee: 'Sara', status: 'done' })];
+  const rows = M.tally(tasks, (x) => x.assignee || '', T);
+  assert.deepEqual(rows.find((r) => r.key === 'Ali'), { key: 'Ali', open: 2, late: 1 });
+  assert.deepEqual(rows.find((r) => r.key === ''), { key: '', open: 1, late: 0 });
+  assert.equal(rows.some((r) => r.key === 'Sara'), false, 'finished tasks are not counted');
+});
+
+test('month calendar: whole weeks, Sunday first', () => {
+  const dec = M.monthGrid('2026-12-20');
+  assert.equal(dec.first, '2026-12-01'); assert.equal(dec.last, '2026-12-31');
+  assert.equal(dec.days[0], '2026-11-29'); assert.equal(dec.days[dec.days.length - 1], '2027-01-02');
+  assert.equal(dec.days.length, 35);
+  const feb = M.monthGrid('2026-02-10');                    // starts on a Sunday, 28 days: exactly four weeks
+  assert.equal(feb.days[0], '2026-02-01'); assert.equal(feb.days.length, 28);
+  const may = M.monthGrid('2026-05-31');                    // needs six weeks
+  assert.equal(may.days[0], '2026-04-26'); assert.equal(may.days.length, 42);
+  for (const g of [dec, feb, may]) for (let i = 0; i < g.days.length; i += 7) assert.equal(M.weekday(g.days[i]), 0);
+  assert.equal(M.startOfWeek('2026-12-26'), '2026-12-20'); assert.equal(M.startOfWeek('2026-12-20'), '2026-12-20');
+});
+
+test('export and copy as text carry the new details', () => {
+  const data = M.emptyData(); data.settings.accounts = [{ id: 'a1', name: 'North field', color: '#000' }];
+  const t = M.newTask({ title: 'Stock report', account: 'a1', priority: -1, assignee: 'Ali', due: '2026-12-22' }, new Date('2026-12-19T12:00:00').getTime());
+  data.tasks[t.id] = t;
+  const s1 = M.addSub(t, 'Count the drums', 2000); M.addSub(t, '=HYPERLINK("x")', 2001);
+  M.setSub(t, s1, { done: 1 }, 2002);
+  const lines = M.toCSV(data).replace(/^\uFEFF/, '').split('\r\n');
+  const head = lines[0].split(',').map((c) => c.replace(/"/g, ''));
+  const row = lines[1].split('","').map((c) => c.replace(/"/g, ''));
+  const col = (name) => row[head.indexOf(name)];
+  assert.equal(col('Priority'), 'Low'); assert.equal(col('Assigned to'), 'Ali'); assert.equal(col('Progress %'), '50'); assert.equal(col('Subtasks'), '1/2');
+  const txt = M.taskText(data, t, new Date('2026-12-20T12:00:00'));
+  assert.ok(txt.includes('Assigned to: Ali') && txt.includes('Low priority') && txt.includes('Progress: 50%'), txt);
+  assert.ok(txt.includes('Subtasks\n[x] Count the drums\n[ ] =HYPERLINK("x")'), txt);
+  assert.ok(M.matches(t, 'ali drums', 'North field'), 'search finds the person and a subtask');
 });
 
 console.log(`\n${passed} checks passed${process.exitCode ? ', SOME FAILED' : ''}`);

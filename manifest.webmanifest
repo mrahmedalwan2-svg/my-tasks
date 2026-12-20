@@ -1,12 +1,12 @@
 {
   "name": "My Tasks",
   "short_name": "My Tasks",
-  "description": "Personal task tracker with dated updates and attached files.",
+  "description": "Personal task manager: dashboard, board, calendar and list, with subtasks, updates and attached files.",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",
   "background_color": "#FFFFFF",
-  "theme_color": "#43494E",
+  "theme_color": "#2A2F30",
   "icons": [
     { "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
     { "src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },

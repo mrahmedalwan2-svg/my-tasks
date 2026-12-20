@@ -140,9 +140,11 @@ async function doSync() {
       fmode = r.mode || 'object';
       if (r.status === 304 && r.etag) etag = r.etag;
       if (r.status === 200) {
-        let remote;
-        try { remote = M.normalize(JSON.parse(r.text)); }
+        let remote, raw;
+        try { raw = JSON.parse(r.text); remote = M.normalize(raw); }
         catch (e) { throw new GhError('other', 200, 'The data file on GitHub could not be read, so nothing was changed there.'); }
+        // Data saved by a newer version of the app may hold things this version would drop. Do not write over it.
+        if (raw && Number(raw.v) > M.VERSION) throw new GhError('other', 200, 'A newer version of My Tasks saved this data. Reload this page to get the update. Nothing was changed.');
         const merged = M.mergeData(S.data, remote);
         if (M.stable(merged) !== M.stable(S.data)) { S.data = merged; emit('data'); }
         remoteStable = M.stable(remote);
