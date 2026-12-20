@@ -27,7 +27,7 @@ export async function startMock({ repo = 'tester/my-tasks-data', token = 'github
     files: new Map(),          // path -> Buffer
     commits: 0,
     log: [],                   // every API request: {method, path, status}
-    mode: { down: false, auth401: false, failSeq: [], readOnly: false, delay: 0, rate: false, missingShaStatus: 422, rawDown: false },   // failSeq: statuses to answer the next PUTs with
+    mode: { down: false, auth401: false, failSeq: [], readOnly: false, delay: 0, rate: false, missingShaStatus: 422, rawDown: false, refuseBig: false },   // refuseBig: 403 for a file over 1 MB even in object form   // failSeq: statuses to answer the next PUTs with
     repo, token, isPrivate,
   };
 
@@ -106,12 +106,21 @@ export async function startMock({ repo = 'tester/my-tasks-data', token = 'github
     if (req.method === 'GET') {
       const buf = state.files.get(p);
       if (buf) {
-        if ((req.headers.accept || '').includes('raw')) {
+        const accept = req.headers.accept || '';
+        const big = buf.length > 1024 * 1024;
+        if (accept.includes('raw')) {
           if (state.mode.rawDown) { req.socket.destroy(); return; }
-          record(200); return send(res, 200, buf, { 'Content-Type': 'application/vnd.github.raw+json; charset=utf-8' });
+          const etag = `"raw-${blobSha(buf)}"`;
+          if (req.headers['if-none-match'] === etag) { record(304); return send(res, 304, null, { ETag: etag }); }
+          record(200); return send(res, 200, buf, { 'Content-Type': 'application/vnd.github.raw+json; charset=utf-8', ETag: etag });
+        }
+        // Over 1 MB only the "raw" and "object" forms are supported; the plain form is refused.
+        if (big && (!accept.includes('object') || state.mode.refuseBig)) {
+          record(403);
+          return send(res, 403, { message: 'This API returns blobs up to 1 MB in size. The requested blob is too large to fetch via the API, but you can use the Git Data API to request blobs up to 100 MB in size.', errors: [{ resource: 'Blob', field: 'data', code: 'too_large' }] });
         }
         const j = fileJson(p, buf);
-        const etag = `W/"${sha1(JSON.stringify(j))}"`;
+        const etag = `W/"${accept.includes('object') ? 'o' : 'j'}-${sha1(JSON.stringify(j))}"`;
         if (req.headers['if-none-match'] === etag) { record(304); return send(res, 304, null, { ETag: etag }); }
         record(200); return send(res, 200, j, { ETag: etag });
       }

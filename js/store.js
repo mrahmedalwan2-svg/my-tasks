@@ -27,6 +27,7 @@ export const S = { cfg: null, data: M.emptyData(), state: 'local', error: '', la
 let client = null;
 let sha = null;      // version of active.json on GitHub that we last saw
 let etag = null;     // lets GitHub answer "nothing changed" cheaply
+let fmode = 'object'; // how the data file is asked for (see getFile in github.js)
 let dirty = false;   // this device holds changes GitHub does not have yet
 let mutSeq = 0;
 let pauseUntil = 0;
@@ -47,7 +48,7 @@ let leaving = false;   // set while this device is being disconnected, so nothin
 function saveLocal() {
   clearTimeout(localTimer);
   if (leaving) return;
-  ls.set(K.data, { data: S.data, sha, etag, dirty });
+  ls.set(K.data, { data: S.data, sha, etag, fmode, dirty });
 }
 function saveLocalSoon() { clearTimeout(localTimer); localTimer = setTimeout(saveLocal, 250); }
 
@@ -64,7 +65,7 @@ export function init() {
   const cached = ls.get(K.data);
   if (cached && cached.data) {
     S.data = M.normalize(cached.data);
-    sha = cached.sha || null; etag = cached.etag || null; dirty = !!cached.dirty;
+    sha = cached.sha || null; etag = cached.etag || null; fmode = cached.fmode === 'raw' ? 'raw' : 'object'; dirty = !!cached.dirty;
   }
   window.addEventListener('pagehide', saveLocal);
   // The app may be open in two tabs of the same browser. They share the copy on this
@@ -135,7 +136,9 @@ async function doSync() {
   try {
     for (let i = 0; i < 6; i++) {
       // 1. Read what GitHub has and fold it into what this device has.
-      const r = await client.getFile(DATA_FILE, etag);
+      const r = await client.getFile(DATA_FILE, etag, fmode, sha);
+      fmode = r.mode || 'object';
+      if (r.status === 304 && r.etag) etag = r.etag;
       if (r.status === 200) {
         let remote;
         try { remote = M.normalize(JSON.parse(r.text)); }
@@ -260,7 +263,7 @@ export async function connect(repoInput, tokenInput) {
   S.cfg = { repo, token };
   ls.set(K.cfg, S.cfg);
   client = makeClient();
-  sha = null; etag = null; remoteStable = null;
+  sha = null; etag = null; fmode = 'object'; remoteStable = null;
   if (M.hasContent(S.data)) dirty = true;
   startLoops();
   await syncNow();

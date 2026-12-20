@@ -474,6 +474,27 @@ await step('a data file over 1 MB still loads and saves (GitHub sends it without
   await add(laptop.page, 'Added after the big load');
   await until(() => remoteTask('Added after the big load') && Object.keys(remote().tasks).length > 900, 'saved without dropping anything', 20000);
   await synced(laptop.page);
+  // The device that saved must not download the big file again: one small description, then 304s.
+  mock.state.log.length = 0;
+  await sleep(2500);
+  const mine = mock.state.log.filter((c) => c.path.endsWith('/active.json'));
+  assert(mine.filter((c) => c.accept.includes('raw')).length <= 1, 'at most one full download in the quiet period (the phone picking up the change): ' + mine.map((c) => `${c.status}${c.accept.includes('raw') ? 'raw' : ''}`).join(','));
+  mock.state.log.length = 0;
+  await sleep(2000);
+  const quietCalls = mock.state.log.filter((c) => c.path.endsWith('/active.json'));
+  assert(quietCalls.length >= 2 && quietCalls.every((c) => c.status === 304), 'big file polled with 304s: ' + quietCalls.map((c) => c.status).join(','));
+  // GitHub refusing to describe a big file at all: the app switches to asking for the bytes, still with 304s
+  mock.state.mode.refuseBig = true;
+  await add(laptop.page, 'Added while big files are refused');
+  await until(() => remoteTask('Added while big files are refused') && Object.keys(remote().tasks).length > 901, 'saved in raw mode', 20000);
+  await synced(laptop.page);
+  await until(() => rowOf(phone.page, 'Added while big files are refused').count(), 'the phone reads it in raw mode too', 20000);
+  await sleep(2000);
+  mock.state.log.length = 0;
+  await sleep(2500);
+  const rawCalls = mock.state.log.filter((c) => c.path.endsWith('/active.json'));
+  assert(rawCalls.length >= 2 && rawCalls.every((c) => c.status === 304 && c.accept.includes('raw')), 'raw mode polled with 304s: ' + rawCalls.map((c) => `${c.status}`).join(','));
+  mock.state.mode.refuseBig = false;
   // tidy up so the screenshots below show a normal list
   const d2 = remote(); for (const k of Object.keys(d2.tasks)) if (k.startsWith('tbulk')) d2.tasks[k] = { id: k, gone: 'deleted', updatedAt: Date.now() };
   mock.write('active.json', JSON.stringify(d2));
