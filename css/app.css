@@ -999,10 +999,17 @@ button.colc:hover { background: var(--canvas); }
 .gt-head { position: sticky; top: 0; z-index: 4; display: flex; width: calc(var(--nw) + var(--w)); background: var(--paper); border-bottom: 1px solid var(--line); }
 .gt-corner { position: sticky; left: 0; z-index: 5; flex: none; width: var(--nw); display: flex; align-items: flex-end; padding: 0 12px 10px 16px; background: var(--paper); border-right: 1px solid var(--line); font-size: 12px; font-weight: 600; color: var(--dim); }
 .gt-scale { position: relative; flex: none; width: var(--w); height: 58px; }
-.gt-months { position: absolute; top: 0; left: 0; display: flex; height: 26px; }
-.gt-month { flex: none; height: 26px; border-left: 1px solid var(--line); }
-.gt-month:first-child { border-left: 0; }
-.gt-month b { position: sticky; left: calc(var(--nw) + 2px); display: inline-block; padding: 8px 8px 0; font-size: 12px; font-weight: 700; line-height: 16px; color: var(--slate); white-space: nowrap; }
+.gt-band { position: absolute; left: 0; display: flex; }
+.gt-band.is-top { top: 0; height: 26px; }
+.gt-band.is-bottom { top: 26px; height: 32px; }
+/* No overflow clipping here: a clipped box would hold the sticky label at its far end. */
+.gt-seg { flex: none; height: 100%; border-left: 1px solid var(--line); }
+.gt-seg:first-child { border-left: 0; }
+.gt-seg b { position: sticky; left: calc(var(--nw) + 2px); display: inline-block; padding: 8px 8px 0; font-size: 12px; font-weight: 700; line-height: 16px; color: var(--slate); white-space: nowrap; }
+.gt-band.is-bottom .gt-seg b { padding-top: 6px; font-size: 11.5px; font-weight: 600; color: var(--dim); }
+.gt.is-week .gt-scale, .gt.is-month .gt-scale { height: 68px; }
+.gt.is-week .gt-band.is-bottom, .gt.is-month .gt-band.is-bottom { height: 42px; }
+.gt-tick { position: absolute; bottom: 4px; z-index: 1; padding: 1px 6px; border-radius: 8px; background: var(--red); color: #FFFFFF; font-size: 10px; font-weight: 700; line-height: 14px; transform: translateX(-50%); white-space: nowrap; }
 .gt-day { position: absolute; top: 28px; width: var(--dw); height: 30px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 1px; font-variant-numeric: tabular-nums; }
 .gt-day b { display: grid; place-items: center; width: 20px; height: 17px; border-radius: 9px; font-size: 11.5px; font-weight: 600; color: var(--slate); }
 .gt-day small { font-size: 9.5px; font-weight: 600; color: var(--pale); }
@@ -1119,3 +1126,63 @@ button.gt-name:hover > span { color: var(--slate); text-decoration: underline; t
 .look-pic i { z-index: 1; }
 .look-pic.is-auto i:nth-child(n+2) { background: #7F878D; }
 .look-note { margin-top: 12px; }
+
+/* ---------- 4.4: the timeline's bar, groups, finished tasks and tasks with no dates ---------- */
+
+.gt-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 18px; }
+.gt-opt { display: flex; align-items: center; gap: 8px; }
+.gt-opt-l { font-size: 12.5px; font-weight: 600; color: var(--dim); }
+.gt-opt .seg2-b { min-height: 34px; padding: 0 13px; }
+.gt-tools .chip.gt-done { display: inline-flex; align-items: center; gap: 6px; height: 36px; }
+@media (max-width: 719px) {
+  .gt-tools { flex-wrap: nowrap; overflow-x: auto; gap: 8px; margin: 0 -16px; padding: 0 16px 2px; scrollbar-width: none; }
+  .gt-tools::-webkit-scrollbar { display: none; }
+  .gt-opt { flex: none; }
+  .gt-opt-l { display: none; }
+  .gt-opt .seg2-b { padding: 0 11px; }
+  .gt-tools .chip.gt-done { flex: none; }
+  .gt { max-height: calc(100dvh - 352px); min-height: 300px; }
+}
+
+/* A group row: fold it, add a task to it, and see its span as a thin summary bar. */
+.gt-gname { gap: 2px; padding: 0 6px 0 4px; }
+.gt-fold { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; height: 100%; padding: 0 6px; font: inherit; color: inherit; text-align: left; }
+.gt-fold > .gt-gl { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.gt-fold > .ic:first-child { flex: none; color: var(--mid); transition: transform .15s var(--ease); }
+.gt-grp.is-folded .gt-fold > .ic:first-child { transform: rotate(-90deg); }
+.gt-fold .av { width: 22px; height: 22px; font-size: 9px; }
+.gt-fold .ring { flex: none; }
+.gt-gname small { margin-left: 2px; }
+.gt-add { flex: none; display: grid; place-items: center; width: 30px; height: 30px; border-radius: 8px; color: var(--mid); }
+.gt-add:hover { background: var(--panel); color: var(--ink); }
+.gt-sum { position: absolute; top: 15px; height: 6px; border-radius: 3px; opacity: .85; }
+.gt-tag.gt-sumtag { height: 36px; font-size: 11.5px; }
+.gt-grp.is-none .gt-fold > .ic:nth-child(2) { color: var(--mid); }
+.gt-hint { position: sticky; left: calc(var(--nw) + 12px); display: inline-flex; align-items: center; height: 36px; font-size: 12px; color: var(--dim); white-space: nowrap; }
+
+/* Finished tasks, when shown: green bars, struck-through names. */
+.gt-bar.s-done { --bl: var(--green-l); --bf: var(--green); }
+.gt-pin.s-done { background: var(--green); }
+.gt-row.is-done .gt-name > span { color: var(--mid); text-decoration: line-through; text-decoration-color: var(--pale); }
+
+/* A task with no dates: its row takes a click (or a tap) on a day; dragging draws the span. */
+.gt-row.is-free .gt-track { cursor: crosshair; }
+.gt-row.is-free .gt-name > span { color: var(--slate); }
+@media (hover: hover) and (pointer: fine) { .gt-row.is-free:hover { background: var(--canvas); } }
+.gt-ghost { position: absolute; top: 11px; height: 24px; border-radius: 6px; background: var(--navy-l); box-shadow: inset 0 0 0 2px var(--navy); opacity: .9; pointer-events: none; }
+
+/* Bars and diamonds can be held and slid on a phone: no text selection or callout. */
+.gt-bar, .gt-pin { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+.gt-pin.is-drag { transform: rotate(45deg) scale(1.15); }
+
+/* The phone layout of the new rows. */
+.gt.is-compact .gt-gname { padding: 0; }
+.gt.is-compact .gt-fold { height: 24px; padding: 0 10px 0 8px; }
+.gt.is-compact .gt-add { width: 26px; height: 24px; }
+.gt.is-compact .gt-sum { top: 6px; }
+.gt.is-compact .gt-tag.gt-sumtag { top: -5px; }
+.gt.is-compact .gt-grp .gt-track { position: absolute; left: 0; top: 0; height: 34px; }
+.gt.is-compact .gt-grp .gt-sum { top: 26px; height: 4px; }
+.gt.is-compact .gt-grp .gt-sumtag { display: none; }
+.gt.is-compact .gt-grp.is-none:not(.is-folded), .gt.is-compact .gt-grp.is-none:not(.is-folded) .gt-track { height: 56px; }
+.gt.is-compact .gt-hint { position: sticky; left: 12px; height: auto; padding-top: 32px; }

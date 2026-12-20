@@ -447,20 +447,38 @@ export function spanOf(t) {
   return s ? { from: s, to: s, kind: 'start' } : { from: d, to: d, kind: 'due' };
 }
 
-// The days the timeline shows: from the Sunday of the week before today (or the earliest date)
-// to six weeks ahead (or the latest date), kept within two months back and six months ahead.
-export function timelineRange(tasks, t = today()) {
-  let from = addDays(startOfWeek(t), -7), to = addDays(t, 42);
-  const min = addDays(t, -60), max = addDays(t, 183);
+// The days the timeline shows, for each zoom: how far back and ahead it reaches at least,
+// and how far it may stretch to take in tasks with dates further out.
+const ZOOMS = {
+  day: { back: 7, ahead: 42, maxBack: 60, maxAhead: 183 },
+  week: { back: 21, ahead: 112, maxBack: 120, maxAhead: 366 },
+  month: { back: 45, ahead: 300, maxBack: 240, maxAhead: 730 },
+  fit: { back: 0, ahead: 0, maxBack: 240, maxAhead: 730 },
+};
+const endOfWeekDay = (d) => { while (weekday(d) !== 6) d = addDays(d, 1); return d; };
+const firstOfMonth = (d) => d.slice(0, 8) + '01';
+const lastOfMonth = (d) => { const x = parseYmd(d); return ymd(new Date(x.getFullYear(), x.getMonth() + 1, 0)); };
+
+// Days runs from the Sunday of the week before today to six weeks ahead; Weeks and Months
+// reach further. All three stretch to take in the tasks' dates, within limits. Fit holds just
+// the tasks (and today) with a few days either side. Whole weeks, or whole months for Months.
+export function timelineRange(tasks, t = today(), zoom = 'day') {
+  const z = ZOOMS[zoom] || ZOOMS.day;
+  const min = addDays(t, -z.maxBack), max = addDays(t, z.maxAhead);
+  let from = addDays(startOfWeek(t), -z.back), to = addDays(t, z.ahead);
+  if (zoom === 'fit') { from = t; to = t; }
   for (const x of tasks) {
     const sp = spanOf(x);
     if (!sp) continue;
     if (sp.from < from) from = sp.from < min ? min : sp.from;
     if (sp.to > to) to = sp.to > max ? max : sp.to;
   }
-  from = startOfWeek(from);
-  // End on a Saturday, so the last week is whole.
-  while (weekday(to) !== 6) to = addDays(to, 1);
+  if (zoom === 'fit') {
+    from = addDays(from, -3); to = addDays(to, 3);
+    if (dayDiff(to, from) < 27) to = addDays(from, 27);
+  }
+  if (zoom === 'month') { from = firstOfMonth(from); to = lastOfMonth(to); }
+  else { from = startOfWeek(from); to = endOfWeekDay(to); }
   return { from, to, days: dayDiff(to, from) + 1 };
 }
 

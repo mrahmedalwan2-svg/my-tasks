@@ -23,6 +23,10 @@
    Do instead: keep every class the tests use (`grep -oE "'\.[a-z0-9-]+" tests/e2e.mjs | sort -u`); add new classes, never rename old ones.
 8. **[2026-12-20] A responsive rule placed before the base rule is lost**
    Do instead: put each `@media` or `@container` override after the base rule it changes (same specificity, later wins).
+9. **[2026-12-20] A sticky label inside a box with `overflow: hidden` sticks to that box, not the scroller**
+   Do instead: leave overflow alone on the parents of sticky labels (the timeline's `.gt-seg`), and drop a label whose part is too narrow for it.
+10. **[2026-12-20] A `const` helper used while a view is being built throws before it is defined**
+   Do instead: write helpers that row builders call as `function` declarations (hoisted), and open each new view once in the browser before testing.
 
 ## Shell & Command Reliability
 1. **[2026-12-20] GitHub API writes and the Pages API are refused from this workspace**

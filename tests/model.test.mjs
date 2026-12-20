@@ -501,4 +501,22 @@ test('timeline: where a task sits, and which days are shown', () => {
   assert.ok(r.from >= '2026-10-18' && r.to <= '2027-06-26' && M.weekday(r.from) === 0, 'kept within two months back and six ahead: ' + r.from + ' ' + r.to);
 });
 
+test('timeline zoom: weeks and months reach further, months run whole months, fit holds just the tasks', () => {
+  const T = '2026-12-20';
+  const tasks = [{ start: '2026-12-22', due: '2027-01-05' }, { due: '2027-02-10' }];
+  let r = M.timelineRange([], T, 'week');
+  assert.ok(r.from <= '2026-11-29' && r.to >= '2027-04-10' && M.weekday(r.from) === 0 && M.weekday(r.to) === 6, 'weeks: ' + r.from + ' ' + r.to);
+  r = M.timelineRange([], T, 'month');
+  assert.equal(r.from.slice(8), '01', 'months start on the 1st');
+  assert.equal(M.addDays(r.to, 1).slice(8), '01', 'and end on the last day of a month');
+  assert.ok(r.from <= '2026-11-01' && r.to >= '2027-10-01', 'months: ' + r.from + ' ' + r.to);
+  r = M.timelineRange(tasks, T, 'fit');
+  assert.ok(r.from <= '2026-12-17' && r.from >= '2026-12-06' && r.to >= '2027-02-13' && r.to <= '2027-02-20', 'fit: ' + r.from + ' ' + r.to);
+  assert.equal(M.weekday(r.from), 0); assert.equal(M.weekday(r.to), 6);
+  r = M.timelineRange([], T, 'fit');
+  assert.ok(r.days >= 28 && r.days <= 42, 'fit with nothing dated still shows about four weeks: ' + r.days);
+  r = M.timelineRange([{ due: '2031-01-01' }], T, 'month');
+  assert.ok(r.to <= '2028-12-31', 'kept within two years ahead: ' + r.to);
+});
+
 console.log(`\n${passed} checks passed${process.exitCode ? ', SOME FAILED' : ''}`);

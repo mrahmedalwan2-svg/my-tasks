@@ -4,8 +4,8 @@
 // It only handles this app's own files. Requests to GitHub are left alone.
 // A reminder arrives here from the job in your data repo, also while the app is closed.
 
-const CACHE = 'my-tasks-v7';
-const PAGE_VERSION = 7;   // pages answer with their own number: see start() in js/app.js
+const CACHE = 'my-tasks-v8';
+const PAGE_VERSION = 8;   // pages answer with their own number: see start() in js/app.js
 const APP_FILES = ['./', 'index.html', 'css/app.css', 'manifest.webmanifest',
   'js/app.js', 'js/views.js', 'js/parts.js', 'js/charts.js', 'js/model.js', 'js/store.js', 'js/github.js', 'js/dom.js', 'js/qr.js', 'js/mail.js', 'js/mail-read.js', 'js/mail-worker.js', 'js/correct.js', 'js/smart.js', 'js/theme.js', 'js/cmdk.js', 'js/reminders.js',
   'js/vendor/qrcode.js', 'js/vendor/msgreader.js', 'js/vendor/postal-mime.js',

@@ -1301,7 +1301,7 @@ await step('after one visit the app opens with no connection at all', async () =
   const page = await ctx.newPage();
   await page.goto(mock.siteUrl);
   await page.evaluate(() => navigator.serviceWorker.ready);
-  await until(() => page.evaluate(async () => { const c = await caches.open('my-tasks-v7'); const urls = (await c.keys()).map((r) => r.url); return urls.length >= 23 && ['js/correct.js', 'js/reminders.js', 'icons/badge-96.png'].every((f) => urls.some((u) => u.endsWith(f))); }), 'app files saved for offline use, the new ones included');
+  await until(() => page.evaluate(async () => { const c = await caches.open('my-tasks-v8'); const urls = (await c.keys()).map((r) => r.url); return urls.length >= 23 && ['js/correct.js', 'js/reminders.js', 'icons/badge-96.png'].every((f) => urls.some((u) => u.endsWith(f))); }), 'app files saved for offline use, the new ones included');
   await page.locator('.setup .btn', { hasText: 'Not now' }).click();
   await until(async () => !(await page.locator('.overlay').count()), 'sheet closed');
   await nav(page, 'list');
@@ -1549,10 +1549,10 @@ await step('timeline: open tasks as bars by account, today marked, a click opens
     const open = m.liveTasks(S.data).filter((t) => t.status !== 'done');
     return { rows: open.filter((t) => m.spanOf(t)).length, bars: open.filter((t) => (m.spanOf(t) || {}).kind === 'bar').length, none: open.filter((t) => !m.spanOf(t)).length };
   });
-  assert((await p.locator('.gt-row').count()) === want.rows && (await p.locator('.gt-bar').count()) === want.bars && (await p.locator('.gt-pin').count()) === want.rows - want.bars, 'one row per dated open task, bars and diamonds');
+  assert((await p.locator('.gt-row:not(.is-free)').count()) === want.rows && (await p.locator('.gt-bar').count()) === want.bars && (await p.locator('.gt-pin').count()) === want.rows - want.bars, 'one row per dated open task, bars and diamonds');
   assert((await p.locator('.gt-now').count()) === 1 && (await p.locator('.gt-day.is-today').count()) === 1, 'today is marked');
   assert((await p.locator('.gt-grp').count()) >= 2, 'grouped by account');
-  if (want.none) assert(new RegExp(`^${want.none} open tasks? ha(s|ve) no dates`).test(await p.locator('.gt-note').textContent()), 'tasks without dates are counted');
+  if (want.none) assert((await p.locator('.gt-grp.is-none small').textContent()) === String(want.none), 'tasks without dates are listed under No dates yet');
   const row = p.locator('.gt-row', { has: p.locator('.gt-name', { hasText: 'Plan the coupon pull' }) });
   assert((await row.locator('.gt-tag').textContent()).includes(' to '), 'the bar is labelled with its dates');
   await shot(p, '45-laptop-timeline');
@@ -1600,14 +1600,181 @@ await step('timeline on the phone: names above the bars, a tap opens the task', 
   await p.locator('.seg2-b[data-mode="timeline"]').click();
   await until(() => p.locator('.gt.is-compact .gt-row').count(), 'compact timeline');
   const row = p.locator('.gt-row', { has: p.locator('.gt-name', { hasText: 'Plan the coupon pull' }) });
-  await row.scrollIntoViewIfNeeded();
-  const w = await row.locator('.gt-name').evaluate((el) => el.scrollWidth <= el.clientWidth + 1);
+  // A sync can redraw the chart at any moment; try again if the row was swapped meanwhile.
+  await until(async () => { await row.scrollIntoViewIfNeeded({ timeout: 2000 }); return true; }, 'row in view');
+  const w = await until(() => row.locator('.gt-name').evaluate((el) => el.scrollWidth <= el.clientWidth + 1, null, { timeout: 2000 }), 'name measured');
   assert(w, 'the whole name fits');
   await shot(p, '46-phone-timeline');
   await row.locator('.gt-bar').tap();
   await until(() => p.locator('#detail-col.is-open .d-title').count(), 'a tap opens the task');
   await p.goBack();
   await until(async () => !(await p.locator('#detail-col.is-open').count()), 'closed');
+  await p.locator('.seg2-b[data-mode="month"]').click();
+});
+
+await step('timeline: zoom to weeks, months or fit; group by person or status; show finished; a folded group stays folded', async () => {
+  const p = laptop.page;
+  await nav(p, 'calendar');
+  await p.locator('.seg2-b[data-mode="timeline"]').click();
+  await until(() => p.locator('.gt-tools').count(), 'the timeline bar');
+  const scale = () => p.evaluate(() => ({ kind: ['is-day', 'is-week', 'is-month'].find((c) => document.querySelector('.gt').classList.contains(c)), bottom: [...document.querySelectorAll('.gt-band.is-bottom .gt-seg b')].slice(0, 3).map((b) => b.textContent), days: document.querySelectorAll('.gt-day').length, dw: parseFloat(getComputedStyle(document.querySelector('.gt-in')).getPropertyValue('--dw')) }));
+  await p.locator('.gt-tools [data-zoom="week"]').click();
+  await until(async () => (await scale()).kind === 'is-week', 'weeks');
+  let sc = await scale();
+  assert(sc.days === 0 && sc.bottom.length && sc.bottom.every((t) => /^\d{1,2} [A-Z][a-z]{2}$/.test(t)), 'weeks are labelled by their Sunday: ' + JSON.stringify(sc.bottom));
+  assert((await p.locator('.gt-tick').textContent()) === 'Today', 'today is tagged on the scale');
+  await p.locator('.gt-tools [data-zoom="month"]').click();
+  await until(async () => (await scale()).kind === 'is-month', 'months');
+  sc = await scale();
+  assert(sc.bottom.every((t) => /^[A-Z][a-z]{2}$/.test(t)), 'months are named: ' + JSON.stringify(sc.bottom));
+  await p.locator('.gt-tools [data-zoom="fit"]').click();
+  await until(async () => (await p.locator('.gt-tools [data-zoom="fit"]').getAttribute('aria-pressed')) === 'true', 'fit');
+  const fits = await p.evaluate(() => { const g = document.querySelector('.gt'); return g.scrollWidth <= g.clientWidth + 2; });
+  assert(fits, 'Fit shows every date without scrolling sideways');
+  await shot(p, '49-laptop-timeline-fit');
+  await p.locator('.gt-tools [data-zoom="day"]').click();
+  await until(async () => (await scale()).kind === 'is-day', 'back to days');
+  // Person: one group per person, you first.
+  await p.locator('.gt-tools [data-group="person"]').click();
+  await until(async () => (await p.locator('.gt-grp:not(.is-none) .gt-fold .gt-gl').first().textContent()) === 'Me', 'you come first');
+  const people = await p.locator('.gt-grp:not(.is-none) .gt-fold .gt-gl').allTextContents();
+  assert(people.includes('Omar'), 'Omar has a group: ' + JSON.stringify(people));
+  // Status: in progress, to do, waiting; finished ones only when asked for.
+  await p.locator('.gt-tools [data-group="status"]').click();
+  await until(async () => (await p.locator('.gt-grp:not(.is-none) .gt-fold .gt-gl').first().textContent()) !== 'Me', 'status groups');
+  let groups = await p.locator('.gt-grp:not(.is-none) .gt-fold .gt-gl').allTextContents();
+  assert(!groups.includes('Done') && groups.every((g) => ['In progress', 'To do', 'Waiting'].includes(g)), 'open statuses only: ' + JSON.stringify(groups));
+  // A finished task with a date, so there is something to show.
+  await p.evaluate(async () => {
+    const st = await import('./js/store.js'), m = await import('./js/model.js');
+    st.mutate((d, now) => { const t = m.newTask({ title: 'Finished trial report', start: m.addDays(m.today(), -3), due: m.addDays(m.today(), -1) }, now); d.tasks[t.id] = t; m.completeTask(d, t, now); });
+  });
+  await p.locator('.gt-tools .gt-done').click();
+  await until(async () => (await p.locator('.gt-grp:not(.is-none) .gt-fold .gt-gl').allTextContents()).includes('Done'), 'finished tasks show');
+  const doneRows = await p.locator('.gt-row.is-done').count();
+  const doneWithDates = await p.evaluate(async () => { const m = await import('./js/model.js'); const { S } = await import('./js/store.js'); return m.liveTasks(S.data).filter((t) => t.status === 'done' && m.spanOf(t)).length; });
+  assert(doneRows === doneWithDates && doneRows > 0, `one row per finished task with a date: ${doneRows} of ${doneWithDates}`);
+  await p.locator('.gt-tools .gt-done').click();
+  await p.locator('.gt-tools [data-group="account"]').click();
+  // Fold a group: its rows go, and stay gone after a reload.
+  const grp = p.locator('.gt-grp', { has: p.locator('.gt-fold .gt-gl', { hasText: 'North field' }) });
+  const before = await p.locator('.gt-row:not(.is-free)').count();
+  await grp.locator('.gt-fold').click();
+  await until(async () => (await p.locator('.gt-row:not(.is-free)').count()) < before, 'the group folds');
+  await p.reload();
+  await nav(p, 'calendar');
+  await until(() => p.locator('.gt-grp.is-folded').count(), 'still folded after a reload');
+  await p.locator('.gt-grp.is-folded', { has: p.locator('.gt-fold .gt-gl', { hasText: 'North field' }) }).locator('.gt-fold').click();
+  await until(async () => (await p.locator('.gt-row:not(.is-free)').count()) === before, 'opens again');
+});
+
+await step('timeline: a task with no dates is planned with a click or a drag on its row; + adds a task to a group', async () => {
+  const p = laptop.page;
+  await nav(p, 'calendar');
+  if (await p.locator('.gt-tools').count()) await p.locator('.gt-tools [data-group="account"]').click();
+  await view(p, 'all');
+  await add(p, 'Plan the shutdown chemicals');
+  await add(p, 'Order spare dosing pumps');
+  await nav(p, 'calendar');
+  const none = p.locator('.gt-grp.is-none');
+  await until(() => none.count(), 'No dates yet');
+  if (await none.evaluate((el) => el.classList.contains('is-folded'))) await none.locator('.gt-fold').click();
+  const row = p.locator('.gt-row.is-free', { has: p.locator('.gt-name', { hasText: 'Order spare dosing pumps' }) });
+  await until(() => row.count(), 'its row');
+  await row.scrollIntoViewIfNeeded();
+  const dw = await p.evaluate(() => parseFloat(getComputedStyle(document.querySelector('.gt-in')).getPropertyValue('--dw')));
+  // Click: due date on the day under the pointer (one day right of today's column).
+  const target = await p.evaluate(() => { const today = document.querySelector('.gt-day.is-today'); const r = today.getBoundingClientRect(); return { x: r.left + r.width / 2 }; });
+  let b = await row.locator('.gt-track').boundingBox();
+  const want = await p.evaluate(async () => { const m = await import('./js/model.js'); const t = m.today(); return { d1: m.addDays(t, 1), d3: m.addDays(t, 3) }; });
+  await p.mouse.click(target.x + dw, b.y + b.height / 2);
+  await until(async () => (await toastText(p)).startsWith('Due '), 'a click sets the due date');
+  await synced(p);
+  let t = remoteTask('Order spare dosing pumps');
+  assert(t.due === want.d1 && !t.start, 'due tomorrow, no start: ' + JSON.stringify([t.start, t.due]));
+  // Drag: start and due.
+  const row2 = p.locator('.gt-row.is-free', { has: p.locator('.gt-name', { hasText: 'Plan the shutdown chemicals' }) });
+  {
+    await until(() => row2.count(), 'the second row');
+    await row2.scrollIntoViewIfNeeded();
+    b = await row2.locator('.gt-track').boundingBox();
+    const t2 = await p.evaluate(() => { const r = document.querySelector('.gt-day.is-today').getBoundingClientRect(); return r.left + r.width / 2; });
+    await p.mouse.move(t2 + dw, b.y + b.height / 2); await p.mouse.down();
+    await p.mouse.move(t2 + 2 * dw, b.y + b.height / 2, { steps: 3 }); await p.mouse.move(t2 + 3 * dw, b.y + b.height / 2, { steps: 3 });
+    await p.mouse.up();
+    await until(async () => / to /.test(await toastText(p)), 'a drag sets both dates');
+    await synced(p);
+    t = remoteTask('Plan the shutdown chemicals');
+    assert(t.start === want.d1 && t.due === want.d3, 'start and due from the drag: ' + JSON.stringify([t.start, t.due]));
+  }
+  // + on a group opens New task with that account.
+  const grp = p.locator('.gt-grp', { has: p.locator('.gt-fold .gt-gl', { hasText: 'North field' }) });
+  await grp.locator('.gt-add').click();
+  await until(() => p.locator('.sheet-h h2', { hasText: 'New task' }).count(), 'New task opens');
+  assert((await p.locator('#nt-account option:checked').textContent()) === 'North field', 'with the group\'s account');
+  await p.keyboard.press('Escape');
+  await until(async () => !(await p.locator('.overlay').count()), 'closed');
+  await p.locator('.gt-tools [data-group="person"]').click();
+  const omar = p.locator('.gt-grp', { has: p.locator('.gt-fold .gt-gl', { hasText: 'Omar' }) });
+  await omar.locator('.gt-add').click();
+  await until(() => p.locator('#nt-who').count(), 'New task opens');
+  assert((await p.inputValue('#nt-who')) === 'Omar', 'with the group\'s person');
+  await p.keyboard.press('Escape');
+  await until(async () => !(await p.locator('.overlay').count()), 'closed');
+  await p.locator('.gt-tools [data-group="account"]').click();
+});
+
+await step('timeline on the phone: a tap plans a task with no dates; press and hold a bar, then slide it', async () => {
+  const p = phone.page;
+  await nav(p, 'calendar');
+  if (!(await p.locator('.gt').count())) await p.locator('.seg2-b[data-mode="timeline"]').click();
+  await until(() => p.locator('.gt.is-compact').count(), 'phone timeline');
+  await view(laptop.page, 'all');
+  await add(laptop.page, 'Check the injection quills');
+  await synced(laptop.page);
+  await nav(laptop.page, 'calendar');
+  // The phone shows every account, and picks the new task up on its next sync.
+  if (await p.evaluate(() => JSON.parse(localStorage.getItem('mytasks.ui') || '{}').account)) await acctFilter(p, 'All accounts').first().click();
+  const none = p.locator('.gt-grp.is-none');
+  await until(async () => {
+    await p.evaluate(async () => (await import('./js/store.js')).syncNow());
+    return p.evaluate(async () => Object.values((await import('./js/store.js')).S.data.tasks).some((t) => t.title === 'Check the injection quills'));
+  }, 'the new task reaches the phone', 15000);
+  await until(() => none.count(), 'No dates yet', 15000);
+  if (await none.evaluate((el) => el.classList.contains('is-folded'))) await none.locator('.gt-fold').tap();
+  const row = p.locator('.gt-row.is-free', { has: p.locator('.gt-name', { hasText: 'Check the injection quills' }) });
+  await until(() => row.count(), 'its row', 15000);
+  await row.scrollIntoViewIfNeeded();
+  const b = await row.locator('.gt-track').boundingBox();
+  const todayX = await p.evaluate(() => { const r = document.querySelector('.gt-day.is-today').getBoundingClientRect(); return r.left + r.width / 2; });
+  await p.touchscreen.tap(todayX, b.y + b.height / 2);
+  await until(async () => (await toastText(p)) === 'Due Today' || /^Due /.test(await toastText(p)), 'a tap sets the due date');
+  await synced(p);
+  const today = await p.evaluate(async () => (await import('./js/model.js')).today());
+  assert(remoteTask('Check the injection quills').due === today, 'due today');
+  // Hold and slide: two days later.
+  const bar = p.locator('.gt-row', { has: p.locator('.gt-name', { hasText: 'Plan the coupon pull' }) }).locator('.gt-bar');
+  await bar.scrollIntoViewIfNeeded();
+  const before = remoteTask('Plan the coupon pull');
+  const bb = await bar.boundingBox();
+  const dw = await p.evaluate(() => parseFloat(getComputedStyle(document.querySelector('.gt-in')).getPropertyValue('--dw')));
+  const cdp = await phone.ctx.newCDPSession(p);
+  const sx = Math.max(bb.x + 10, 30), sy = bb.y + bb.height / 2;
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: sx, y: sy }] });
+  await sleep(650);
+  assert(await bar.evaluate((el) => el.classList.contains('is-drag')), 'the bar lifts after a press');
+  for (let i = 1; i <= 8; i++) { await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: sx + (2 * dw * i) / 8, y: sy }] }); await sleep(20); }
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+  await until(async () => / to /.test(await toastText(p)), 'moved');
+  await synced(p);
+  const after = remoteTask('Plan the coupon pull');
+  const shift = await p.evaluate(async ([a, b2]) => (await import('./js/model.js')).dayDiff(a, b2), [after.start, before.start]);
+  assert(shift === 2 && (await p.evaluate(async ([a, b2]) => (await import('./js/model.js')).dayDiff(a, b2), [after.due, before.due])) === 2, 'both dates two days later: ' + shift);
+  assert(!(await p.locator('#detail-col.is-open').count()), 'the hold opened nothing');
+  await p.locator('.toast button', { hasText: 'Undo' }).click();
+  await synced(p);
+  assert(remoteTask('Plan the coupon pull').start === before.start, 'Undo puts it back');
+  await cdp.detach();
   await p.locator('.seg2-b[data-mode="month"]').click();
 });
 

@@ -29,13 +29,14 @@ const ui = {
   view: ['today', 'all', 'waiting', 'done'].includes(saved.view) ? saved.view : 'all',
   account: typeof saved.account === 'string' ? saved.account : '',
   lastAccount: typeof saved.lastAccount === 'string' ? saved.lastAccount : '',
-  cal: { mode: ['week', 'timeline'].includes(saved.calMode) ? saved.calMode : 'month', cursor: M.today(), sel: M.today(), nd: false },
+  cal: { mode: ['week', 'timeline'].includes(saved.calMode) ? saved.calMode : 'month', cursor: M.today(), sel: M.today(), nd: false,
+    zoom: typeof saved.tlZoom === 'string' ? saved.tlZoom : 'day', group: typeof saved.tlGroup === 'string' ? saved.tlGroup : 'account', done: saved.tlDone === true },
   boardCol: null, navBack: null,
   groupBy: ['account', 'status', 'priority', 'due'].includes(saved.groupBy) ? saved.groupBy : 'account',
   fold: saved.fold && typeof saved.fold === 'object' ? saved.fold : {},
   q: '', open: null, arch: null, older: null, flash: null,
 };
-function saveUi() { try { localStorage.setItem(UI_KEY, JSON.stringify({ nav: ui.nav, view: ui.view, account: ui.account, lastAccount: ui.lastAccount, calMode: ui.cal.mode, groupBy: ui.groupBy, fold: ui.fold })); } catch (e) { /* private mode */ } }
+function saveUi() { try { localStorage.setItem(UI_KEY, JSON.stringify({ nav: ui.nav, view: ui.view, account: ui.account, lastAccount: ui.lastAccount, calMode: ui.cal.mode, tlZoom: ui.cal.zoom, tlGroup: ui.cal.group, tlDone: ui.cal.done, groupBy: ui.groupBy, fold: ui.fold })); } catch (e) { /* private mode */ } }
 
 const drafts = new Map();   // an update you started typing, kept per task while the page is open
 let D = null;               // the task page that is open: its fields and state
@@ -671,6 +672,7 @@ function openNewTask(pre = {}) {
   let prio = pre.priority || 0;
   const pseg = prioSeg((v) => { prio = v; pseg.set(v); byHand('priority'); });
   const who = h('input', { id: 'nt-who', type: 'text', dir: 'auto', list: 'people-list', autocomplete: 'off', placeholder: 'Me' });
+  if (pre.assignee) who.value = pre.assignee;
 
   // Smart add fills the fields from the title as you type ("fri", "#account", "!high",
   // "@name"). Take the words out again and the field goes back to what it was. Change a
@@ -1364,7 +1366,7 @@ function openMenu() {
     store.connected() ? item('phone', 'Connect another device', 'Show a code or link for your phone or laptop', openDeviceSheet) : null,
     item('sync', store.connected() ? 'Sync and connection' : 'Connect GitHub', store.connected() ? S.cfg.repo : 'Sync between devices and attach files', store.connected() ? openSyncSheet : () => openSetup()),
     item('note', 'How it works', 'A one-minute guide', openHelp),
-    h('p', { class: 'menu-ver' }, 'My Tasks 4.3', h('br'), 'Created by ', h('b', {}, 'Ahmed Alwan')));
+    h('p', { class: 'menu-ver' }, 'My Tasks 4.4', h('br'), 'Created by ', h('b', {}, 'Ahmed Alwan')));
   openSheet({ title: 'Menu', body });
 }
 
@@ -1632,7 +1634,8 @@ function openHelp() {
       li('Dashboard.', 'Shows what is late and what is due today, with charts of your open tasks by status, account and person. Tap a number or a bar to see those tasks.'),
       li('Board.', 'Four columns: To do, In progress, Waiting, Done. Use the three dots on a card to move it. On a computer you can also drag the card.'),
       li('Calendar.', 'Month or week. Tap a day to see what is due and to add a task for it. On a computer, drag a task to another day to change its date.'),
-      li('Timeline.', 'Calendar, Timeline shows open tasks as bars from their start date to their due date, grouped by account, with today marked in red. Set Start on the task page. On a computer, drag a bar to move it, or drag its ends to change the dates.'),
+      li('Timeline.', 'Calendar, Timeline shows tasks as bars from their start date to their due date, with today in red. Zoom to days, weeks, months or Fit; group by account, person or status; tap a group to fold it, or its + to add a task to it. Finished shows completed tasks too.'),
+      li('Plan on the timeline.', 'On a computer, drag a bar to move it, or drag its ends to change the dates. On a phone, press and hold a bar until it lifts, then slide it. Tasks with no dates sit under No dates yet: click (or tap) a day on a task\'s row to give it that due date, or on a computer drag across days for a start and a due date.'),
       li('List.', 'Today, All, Waiting and Done. Type in the box at the top for a quick task. In All, group the tasks by account, status, priority or due date, and tap a group heading to fold it away.'),
       li('Task page.', 'Tap a task to open it. Add subtasks and tick them, and the progress bar fills by itself. Write updates and attach emails, Word files, PDFs or photos up to 25 MB each.'),
       li('Finish.', 'Tap the circle. A repeating task then adds its next copy, and asks first if you tick a copy before its date.'),
@@ -1645,7 +1648,7 @@ function openHelp() {
       li('Sync.', 'Changes save to your private GitHub repo and show on your other devices within about 15 seconds. Without a connection they wait on the device and go up later.'),
       li('Older tasks.', 'Tasks finished more than 30 days ago move to List, Done, Show older finished tasks.'),
       li('Home Screen.', 'On the phone, use the browser menu to add this page to the Home Screen. It then opens like an app.')),
-    h('p', { class: 'help-by' }, 'My Tasks 4.3, created by ', h('b', {}, 'Ahmed Alwan'), '.')) });
+    h('p', { class: 'help-by' }, 'My Tasks 4.4, created by ', h('b', {}, 'Ahmed Alwan'), '.')) });
 }
 
 /* ---------- the app's mark ---------- */
@@ -1726,7 +1729,7 @@ function start() {
   if ('serviceWorker' in navigator && window.isSecureContext) {
     // The service worker asks which version this page runs, so it can reload pages left on an older one.
     navigator.serviceWorker.addEventListener('message', (e) => {
-      if (e.data && e.data.type === 'version?' && e.ports && e.ports[0]) e.ports[0].postMessage({ v: 7 });
+      if (e.data && e.data.type === 'version?' && e.ports && e.ports[0]) e.ports[0].postMessage({ v: 8 });
       // A tap on a reminder while the app is open: show what is due.
       if (e.data && e.data.type === 'show' && e.data.view === 'today') showDue();
     });
