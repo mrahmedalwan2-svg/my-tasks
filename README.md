@@ -18,7 +18,7 @@ The app is only these files. Your tasks are not in this repo. They are saved in 
 - Write updates. Each one is stamped with the time. Attach files up to 25 MB each.
 - A repeating task adds its next copy when you finish it, and asks first if you tick a copy before its date.
 - Attached Outlook `.msg` and `.eml` emails open as readable text, on the phone too. They are read in the background with a time limit, so a damaged file cannot freeze the page.
-- **Correct.** A button beside the task title, the notes and the update box fixes spelling and grammar. It shows the corrected text with every change marked, and a tap on a change keeps your own words. See "Text correction" below.
+- **Correct.** A button beside the task title, the notes, the subtasks and the update box fixes spelling and grammar. It shows the corrected text with every change marked, and a tap on a change keeps your own words. See "Text correction" below.
 - **Reminders.** A notification on the phone and the computer in the morning, with what is due today and what is late. See "Reminders" below.
 - Copy a week summary as text, or export every task to a `.csv` file for Excel.
 - A change on one device shows on the others in about 15 seconds. With no connection, changes wait on the device and go up later.
@@ -36,7 +36,7 @@ On an iPhone, an app added to the Home Screen keeps its own storage. Connect it 
 
 ## Text correction
 
-Correct sends the text of one box to [LanguageTool](https://languagetool.org), a free online checker, and shows the result before anything changes. The checker finds spelling and grammar mistakes by rule, and the app applies its first suggestion for each one. Nothing else is sent, and nothing is sent until you press the button. The first time, the app says where the text goes and asks.
+Correct sends the text of one box (or, for subtasks, all of a task's subtasks in one go) to [LanguageTool](https://languagetool.org), a free online checker, and shows the result before anything changes. The checker finds spelling and grammar mistakes by rule, and the app applies its first suggestion for each one. Nothing else is sent, and nothing is sent until you press the button. The first time, the app says where the text goes and asks.
 
 The app leaves alone what a spelling checker cannot know: codes with a digit, short forms in capitals, names in mid-sentence, and the words in your account and people names. It keeps plain typing (no curly quotes or long dashes).
 

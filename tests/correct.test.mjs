@@ -149,6 +149,19 @@ test('a long text is compared without running out of memory', () => {
   assert.ok(Date.now() - t0 < 3000, `took ${Date.now() - t0} ms`);
 });
 
+// Several subtasks in one check: each suggestion stays inside its own subtask.
+test('suggestions are split back to the text they were found in; one that runs across two texts is dropped', () => {
+  const texts = ['Get the sampels', 'Send teh reprot', 'Call the lab'];
+  const all = texts.join(C.SEP);
+  const at = (word) => all.indexOf(word);
+  const m = (word, value) => ({ offset: at(word), length: word.length, replacements: [{ value }], rule: { issueType: 'misspelling', category: { id: 'TYPOS' } } });
+  const across = { offset: all.indexOf('sampels'), length: 'sampels\n\nSend'.length, replacements: [{ value: 'samples. Send' }], rule: { issueType: 'grammar' } };
+  const per = C.splitMatches(texts, [m('reprot', 'report'), m('sampels', 'samples'), across, m('teh', 'the'), null, { offset: 'x' }]);
+  assert.deepEqual(per.map((list) => list.map((x) => [x.offset, x.length])), [[[8, 7]], [[9, 6], [5, 3]], []]);
+  assert.deepEqual(texts.map((t, i) => C.applyMatches(t, per[i])), ['Get the samples', 'Send the report', 'Call the lab']);
+  assert.equal(C.SEP, '\n\n', 'a blank line between texts, so the checker reads each one as its own paragraph');
+});
+
 test('the length limit is well inside what the checker takes', () => {
   assert.equal(C.LIMIT, 6000);
   assert.ok(new TextEncoder().encode('\u0645'.repeat(C.LIMIT)).length < 20 * 1024, 'even Arabic text at the limit is under 20 KB');
@@ -166,6 +179,51 @@ test('the reminder time is read from the job file and shown on this device\'s cl
   assert.equal(R.cronClock(null), null);
   assert.equal(R.supported(), false);                                     // not in a browser
   assert.equal(R.isOn(), false);
+});
+
+// The checker itself is stood in for: what is sent, and how its answer is used.
+async function atest(name, fn) {
+  try { await fn(); passed++; console.log(`  ok  ${name}`); }
+  catch (e) { process.exitCode = 1; console.log(`FAIL  ${name}\n      ${String(e.stack || e).split('\n').slice(0, 4).join('\n      ')}`); }
+}
+const sent = [];
+function answer(build, status = 200) {
+  globalThis.fetch = async (url, init) => {
+    const form = new URLSearchParams(String(init.body));
+    sent.push({ url: String(url), method: init.method, text: form.get('text'), language: form.get('language'), fields: [...form.keys()].sort() });
+    return new Response(status === 200 ? JSON.stringify({ matches: build(form.get('text')) }) : 'busy', { status, headers: { 'content-type': status === 200 ? 'application/json' : 'text/plain' } });
+  };
+}
+const typo = (all, word, value) => ({ offset: all.indexOf(word), length: word.length, replacements: [{ value }], rule: { issueType: 'misspelling', category: { id: 'TYPOS' } } });
+
+await atest('several subtasks are checked in one request and each comes back corrected on its own', async () => {
+  sent.length = 0;
+  answer((all) => [typo(all, 'sampels', 'samples'), typo(all, 'teh', 'the'), typo(all, 'reprot', 'report'), typo(all, 'Ali', 'All')]);
+  const out = await C.correctMany(['Get the sampels', 'Send teh reprot to Ali', 'Call the lab'], { keep: C.keepList(['Ali']) });
+  assert.deepEqual(out, ['Get the samples', 'Send the report to Ali', 'Call the lab']);
+  assert.equal(sent.length, 1, 'one request for all of them');
+  assert.equal(sent[0].url, 'https://api.languagetool.org/v2/check');
+  assert.equal(sent[0].method, 'POST');
+  assert.equal(sent[0].text, 'Get the sampels\n\nSend teh reprot to Ali\n\nCall the lab');
+  assert.deepEqual(sent[0].fields, ['language', 'text'], 'only the text and its language are sent');
+});
+
+await atest('one text on its own goes the same way', async () => {
+  sent.length = 0;
+  answer((all) => [typo(all, 'teh', 'the')]);
+  assert.equal(await C.correct('Send teh report'), 'Send the report');
+  assert.equal(sent[0].text, 'Send teh report');
+});
+
+await atest('nothing to check, too long, or a busy checker each give a plain message and send nothing more', async () => {
+  sent.length = 0;
+  answer(() => []);
+  await assert.rejects(C.correctMany(['', '   ']), /nothing to correct/);
+  await assert.rejects(C.correctMany([]), /nothing to correct/);
+  await assert.rejects(C.correctMany(['x'.repeat(C.LIMIT), 'y']), /too long/);
+  assert.equal(sent.length, 0, 'none of these reached the checker');
+  answer(() => [], 429);
+  await assert.rejects(C.correctMany(['Send teh report']), /checker is busy/);
 });
 
 console.log(`\n${passed} correction and reminder-time checks passed${process.exitCode ? ', SOME FAILED' : ''}`);

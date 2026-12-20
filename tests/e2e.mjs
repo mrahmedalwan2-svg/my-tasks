@@ -715,6 +715,52 @@ await step('Correct: a busy, broken or unreachable checker is explained and the 
   await closeTask(p);
 });
 
+await step('Correct for subtasks: all of them, and the one being typed, in one check; each keeps its place; Undo; one edited meanwhile is left alone', async () => {
+  const p = laptop.page;
+  const title = 'Chase the lab results before Friday';
+  const subs = () => Object.values(remoteTask(title).subs || {}).filter((x) => !x.gone).sort((a, b) => (a.at || 0) - (b.at || 0) || (a.id < b.id ? -1 : 1)).map((x) => x.text);
+  const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+  await view(p, 'all');
+  await openTask(p, title);
+  for (const text of ['Get the sampels', 'Send teh reprot to the clinet', 'Call the lab']) { await p.fill('#sub-input', text); await p.press('#sub-input', 'Enter'); }
+  await until(() => subs().length === 3, 'three subtasks on GitHub');
+  await p.fill('#sub-input', 'Book teh truck');
+  const before = checks().length;
+  await p.locator('.subsec .sub-fix').click();
+  await sheetTitle(p, 'Corrected subtasks');
+  assert(checks().length === before + 1, 'one request for all of them');
+  assert(checks()[checks().length - 1].text === 'Get the sampels\n\nSend teh reprot to the clinet\n\nCall the lab\n\nBook teh truck', 'every subtask, a blank line between them: ' + JSON.stringify(checks()[checks().length - 1].text));
+  assert(same(await p.locator('.fix-cap').allTextContents(), ['Subtask 1', 'Subtask 2', 'New subtask, not added yet']), 'only the subtasks with a change are shown, with their place');
+  assert(same(await p.locator('.fix-box').allTextContents(), ['Get the samples', 'Send the report to the client', 'Book the truck']), 'each one corrected on its own');
+  assert((await p.locator('.fix-hint').textContent()).startsWith('5 changes'), 'five changes in all');
+  await sleep(350);
+  await shot(p, '35-laptop-corrected-subtasks');
+  await p.locator('.fix-item').nth(1).locator('.fix-ch').nth(2).click();     // keep my own "clinet"
+  assert((await p.locator('.fix-hint').textContent()).startsWith('4 of 5 changes'), 'the count follows across the boxes');
+  await p.click('#fix-use');
+  await noSheet(p);
+  await toastSays(p, '3 subtasks corrected');
+  await until(() => same(subs(), ['Get the samples', 'Send the report to the clinet', 'Call the lab']), 'the corrected subtasks reach GitHub, in their places');
+  assert((await p.inputValue('#sub-input')) === 'Book the truck', 'the one being typed is corrected in its box and not added yet');
+  assert(same(await p.locator('.sub-t').evaluateAll((els) => els.map((e) => e.value)), ['Get the samples', 'Send the report to the clinet', 'Call the lab']), 'the page shows them');
+  await p.locator('.toast button', { hasText: 'Undo' }).click();
+  await until(() => same(subs(), ['Get the sampels', 'Send teh reprot to the clinet', 'Call the lab']), 'Undo puts the subtasks back');
+  assert((await p.inputValue('#sub-input')) === 'Book teh truck', 'and the box');
+  // A subtask edited while the checker is still answering is left as it is now.
+  await p.fill('#sub-input', '');
+  checkers.state.mode.slow = 800;
+  await p.locator('.subsec .sub-fix').click();
+  await p.locator('.sub-t').nth(0).fill('Get the sampels today');
+  await p.locator('.sub-t').nth(0).press('Enter');
+  await until(() => subs()[0] === 'Get the sampels today', 'the edit is saved');
+  await sheetTitle(p, 'Corrected subtasks');
+  checkers.state.mode.slow = 0;
+  await p.click('#fix-use');
+  await toastSays(p, 'Subtask corrected. 1 changed meanwhile and was left as it is');
+  await until(() => same(subs(), ['Get the sampels today', 'Send the report to the client', 'Call the lab']), 'the edited one stays as typed, the other is corrected');
+  await closeTask(p);
+});
+
 await step('Correct on the phone: a new task name is fixed before it is added', async () => {
   const p = phone.page;
   await nav(p, 'list');

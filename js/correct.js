@@ -107,10 +107,9 @@ async function post(url, init) {
   } finally { clearTimeout(timer); }
 }
 
-// The corrected text. Throws an Error with a plain message when the check cannot be done.
-export async function correct(text, { keep = [] } = {}) {
-  const t = String(text || '');
-  if (!t.trim()) throw new Error('There is nothing to correct yet.');
+// The checker's list of mistakes in one text, by position. Throws an Error with a
+// plain message when the check cannot be done.
+async function check(t) {
   if (t.length > LIMIT) throw new Error(`This text is too long to check in one go. The limit is ${LIMIT} characters.`);
   const res = await post(`${base(FREE_URL)}/v2/check`, { method: 'POST', body: new URLSearchParams({ text: t, ...languageOf(t) }) });
   if (res.status === 429) throw new Error('The checker is busy. Wait a minute and try again.');
@@ -118,7 +117,42 @@ export async function correct(text, { keep = [] } = {}) {
   if (!res.ok) throw new Error(`The checker did not answer (status ${res.status}). Try again in a minute.`);
   let j;
   try { j = await res.json(); } catch (e) { throw new Error('The checker sent an answer the app could not read.'); }
-  return applyMatches(t, j && j.matches, keep);
+  return j && Array.isArray(j.matches) ? j.matches : [];
+}
+
+// The corrected text.
+export async function correct(text, { keep = [] } = {}) {
+  const t = String(text || '');
+  if (!t.trim()) throw new Error('There is nothing to correct yet.');
+  return applyMatches(t, await check(t), keep);
+}
+
+// Several short texts, such as the subtasks of a task, go in one request: one
+// paragraph each, so the checker reads them apart. A suggestion is used only inside
+// the text it was found in; one that runs across two texts is dropped.
+export const SEP = '\n\n';
+export function splitMatches(texts, matches) {
+  const out = texts.map(() => []);
+  let start = 0;
+  texts.forEach((t, i) => {
+    const end = start + t.length;
+    for (const m of Array.isArray(matches) ? matches : []) {
+      if (!m || typeof m !== 'object') continue;
+      const off = Number(m.offset), len = Number(m.length);
+      if (!Number.isInteger(off) || !Number.isInteger(len) || len < 0) continue;
+      if (off >= start && off + len <= end) out[i].push({ ...m, offset: off - start });
+    }
+    start = end + SEP.length;
+  });
+  return out;
+}
+
+// The corrected texts, in the same order.
+export async function correctMany(texts, { keep = [] } = {}) {
+  const list = (texts || []).map((t) => String(t || ''));
+  if (!list.some((t) => t.trim())) throw new Error('There is nothing to correct yet.');
+  const per = splitMatches(list, await check(list.join(SEP)));
+  return list.map((t, i) => applyMatches(t, per[i], keep));
 }
 
 /* ---------- what changed, word by word ---------- */

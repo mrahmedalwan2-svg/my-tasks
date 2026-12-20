@@ -609,6 +609,7 @@ button.colc:hover { background: var(--canvas); }
 .sec-t h2 { flex: 1; font-size: 15px; font-weight: 700; }
 .sec-t b { font-size: 15px; font-variant-numeric: tabular-nums; }
 .sec-t small { font-size: 13px; color: var(--dim); font-weight: 600; }
+.sec-t .sub-fix { padding: 8px 0 8px 14px; margin: -8px 0; font-size: 13px; color: var(--slate); }
 .prog-bar { height: 10px; border-radius: 5px; background: var(--panel); overflow: hidden; }
 .prog-bar i { display: block; width: 0; height: 100%; border-radius: 5px; background: var(--green); transition: width .2s var(--ease); }
 .prog input[type="range"] { display: block; width: 100%; height: 32px; margin: 8px 0 0; accent-color: var(--slate); }
@@ -724,6 +725,8 @@ button.colc:hover { background: var(--canvas); }
 .fix-ch.is-on { font-weight: 700; background: var(--paper); text-decoration-color: var(--green); }
 .fix-ch.is-off { color: var(--dim); text-decoration-style: dotted; text-decoration-color: var(--mid); }
 .fix-ch.is-cut { font-weight: 400; color: var(--dim); background: none; text-decoration-line: line-through; text-decoration-style: solid; text-decoration-color: var(--dim); }
+.fix-list { display: grid; gap: 14px; }
+.fix-cap { margin-bottom: 6px; font-size: 12.5px; font-weight: 600; color: var(--dim); }
 .fix-hint { margin-top: 12px; }
 .fix-by { margin-top: 4px; }
 .fix-btn:disabled { opacity: .6; }

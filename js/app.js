@@ -521,14 +521,18 @@ function putText(el, value, after) {
   if (after) after();
 }
 
+// The first time, say where the text goes and ask.
+async function okToSend(what) {
+  if (fix.agreed()) return true;
+  const yes = await ask({ title: 'Check this text online?', text: `Correct sends ${what} to LanguageTool, a free online checker for spelling and grammar. You see every change before it is used. Nothing else is sent.`, ok: 'Check the text' });
+  if (yes) fix.agree();
+  return yes;
+}
+
 async function correctField(el, after) {
   const original = el.value;
   if (!original.trim()) { toast('Write something first, then press Correct.'); return; }
-  if (!fix.agreed()) {
-    const yes = await ask({ title: 'Check this text online?', text: 'Correct sends the text of this box to LanguageTool, a free online checker for spelling and grammar. You see every change before it is used. Nothing else is sent.', ok: 'Check the text' });
-    if (!yes) return;
-    fix.agree();
-  }
+  if (!(await okToSend('the text of this box'))) return;
   let fixed;
   try { fixed = await fix.correct(original, { keep: keepWords() }); }
   catch (e) { toast(e.message || 'The text could not be checked.', { tone: 'bad', ms: 8000 }); return; }
@@ -539,10 +543,22 @@ async function correctField(el, after) {
   openCorrection(el, original, parts, after);
 }
 
-// Shows the corrected text with every change marked. A tap on a change takes it back.
+// One box: put the chosen text back, and offer Undo.
 function openCorrection(el, original, parts, after) {
-  const box = h('div', { class: 'fix-box', dir: 'auto' });
+  openCorrections([{ parts }], ([out]) => {
+    if (!el.isConnected) return;
+    if (el.value !== original) { toast('The text changed meanwhile. Press Correct again.'); return; }
+    if (out === original) return;
+    putText(el, out, after);
+    toast('Text corrected', { action: 'Undo', onAction: () => { if (el.isConnected && el.value === out) putText(el, original, after); } });
+  });
+}
+
+// Shows corrected text with every change marked. A tap on a change takes it back.
+// items: [{ caption, parts }], one per text. onUse gets the chosen text of each, in order.
+function openCorrections(items, onUse, title = 'Corrected text') {
   const hint = h('p', { class: 'muted fix-hint' });
+  const total = items.reduce((n, x) => n + fix.changeCount(x.parts), 0);
   const say = (p) => {
     const from = p.from.trim(), to = p.to.trim();
     if (!p.on) return to ? `Your own words are kept: ${from || 'nothing here'}. Press to use the correction: ${to}.` : `Your own words are kept: ${from}. Press to remove them.`;
@@ -550,32 +566,79 @@ function openCorrection(el, original, parts, after) {
     if (!from) return `Added: ${to}. Press to leave it out.`;
     return `Changed ${from} to ${to}. Press to keep your own.`;
   };
-  const draw = () => {
-    box.replaceChildren(...parts.map((p) => {
-      if (p.same !== undefined) return document.createTextNode(p.same);
-      const shown = p.on ? (p.to.trim() ? p.to : p.from) : (p.from.trim() ? p.from : p.to);
-      const cut = p.on ? !p.to.trim() : !p.from.trim();
-      const flip = () => { p.on = !p.on; draw(); const again = box.querySelector(`[data-i="${parts.indexOf(p)}"]`); if (again) again.focus(); };
-      return h('span', { class: `fix-ch ${p.on ? 'is-on' : 'is-off'}${cut ? ' is-cut' : ''}`, role: 'button', tabindex: '0', 'aria-pressed': p.on ? 'true' : 'false', 'aria-label': say(p), dataset: { i: String(parts.indexOf(p)) },
-        onclick: flip, onkeydown: (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); flip(); } } }, shown);
-    }));
-    const all = fix.changeCount(parts), used = parts.filter((p) => p.same === undefined && p.on).length;
-    hint.textContent = used === all ? `${all} ${all === 1 ? 'change' : 'changes'}, marked in the text. Tap one to keep your own words.` : `${used} of ${all} ${all === 1 ? 'change' : 'changes'} will be used. Tap a marked word to switch it.`;
+  const count = () => {
+    const used = items.reduce((n, x) => n + x.parts.filter((p) => p.same === undefined && p.on).length, 0);
+    hint.textContent = used === total ? `${total} ${total === 1 ? 'change' : 'changes'}, marked in the text. Tap one to keep your own words.` : `${used} of ${total} ${total === 1 ? 'change' : 'changes'} will be used. Tap a marked word to switch it.`;
   };
-  const use = () => {
-    const out = fix.joined(parts);
-    closeLayer();
-    if (!el.isConnected) return;
-    if (el.value !== original) { toast('The text changed meanwhile. Press Correct again.'); return; }
-    if (out === original) return;
-    putText(el, out, after);
-    toast('Text corrected', { action: 'Undo', onAction: () => { if (el.isConnected && el.value === out) putText(el, original, after); } });
-  };
+  const boxes = items.map((x) => {
+    const box = h('div', { class: 'fix-box', dir: 'auto' });
+    const draw = () => {
+      box.replaceChildren(...x.parts.map((p, i) => {
+        if (p.same !== undefined) return document.createTextNode(p.same);
+        const shown = p.on ? (p.to.trim() ? p.to : p.from) : (p.from.trim() ? p.from : p.to);
+        const cut = p.on ? !p.to.trim() : !p.from.trim();
+        const flip = () => { p.on = !p.on; draw(); count(); const again = box.querySelector(`[data-i="${i}"]`); if (again) again.focus(); };
+        return h('span', { class: `fix-ch ${p.on ? 'is-on' : 'is-off'}${cut ? ' is-cut' : ''}`, role: 'button', tabindex: '0', 'aria-pressed': p.on ? 'true' : 'false', 'aria-label': say(p), dataset: { i: String(i) },
+          onclick: flip, onkeydown: (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); flip(); } } }, shown);
+      }));
+    };
+    draw();
+    return items.length > 1 ? h('div', { class: 'fix-item' }, h('p', { class: 'fix-cap', dir: 'auto' }, x.caption || ''), box) : box;
+  });
+  count();
+  const use = () => { const outs = items.map((x) => fix.joined(x.parts)); closeLayer(); onUse(outs); };
   const by = h('p', { class: 'muted fix-by' }, 'Checked by ', h('a', { href: 'https://languagetool.org', target: '_blank', rel: 'noopener' }, 'LanguageTool'), ', a free online checker.');
-  const body = h('div', { class: 'fix' }, box, hint, by,
+  const body = h('div', { class: 'fix' }, items.length > 1 ? h('div', { class: 'fix-list' }, boxes) : boxes[0], hint, by,
     h('div', { class: 'btn-row' }, h('button', { type: 'button', class: 'btn', id: 'fix-keep', onclick: () => closeLayer() }, 'Keep mine'), h('button', { type: 'button', class: 'btn btn-main', id: 'fix-use', onclick: use }, 'Use this')));
-  draw();
-  openSheet({ title: 'Corrected text', body });
+  openSheet({ title, body });
+}
+
+// The subtasks of a task, and the one being typed in the Add a subtask box, in one check.
+async function correctSubtasks(id, input) {
+  const t = S.data.tasks[id];
+  if (!t || t.gone) return;
+  const items = M.liveSubs(t).map((x, i) => ({ sub: x.id, original: x.text, caption: `Subtask ${i + 1}` }));
+  if (input.value.trim()) items.push({ sub: null, original: input.value, caption: 'New subtask, not added yet' });
+  if (!items.length) { toast('Add a subtask first, then press Correct.'); return; }
+  if (!(await okToSend('the text of your subtasks'))) return;
+  let fixed;
+  try { fixed = await fix.correctMany(items.map((x) => x.original), { keep: keepWords() }); }
+  catch (e) { toast(e.message || 'The subtasks could not be checked.', { tone: 'bad', ms: 8000 }); return; }
+  if (!D || D.id !== id) return;
+  items.forEach((x, i) => { x.parts = fix.diff(x.original, fixed[i]); });
+  const changed = items.filter((x) => fix.changeCount(x.parts));
+  if (!changed.length) { toast('The checker found nothing to correct.'); return; }
+  openCorrections(changed, (outs) => {
+    const edits = [];
+    let typed = null, skipped = 0;
+    changed.forEach((x, i) => {
+      const out = x.sub ? outs[i].replace(/\s+/g, ' ').trim() : outs[i];
+      if (!out.trim() || out === x.original) return;
+      if (x.sub) edits.push({ sub: x.sub, from: x.original, to: out });
+      else if (input.isConnected && input.value === x.original) { input.value = out; typed = { from: x.original, to: out }; }
+      else skipped++;
+    });
+    const done = [];
+    if (edits.length) store.mutate((d, now) => {
+      const y = d.tasks[id];
+      if (!y || y.gone) { skipped += edits.length; return; }
+      for (const e of edits) {
+        const cur = y.subs && y.subs[e.sub];
+        if (cur && !cur.gone && cur.text === e.from) { M.setSub(y, e.sub, { text: e.to }, now); done.push(e); } else skipped++;
+      }
+    });
+    if (!done.length && !typed) { if (skipped) toast('The subtasks changed meanwhile. Press Correct again.'); return; }
+    const undo = () => {
+      if (done.length) store.mutate((d, now) => {
+        const y = d.tasks[id];
+        if (!y || y.gone) return;
+        for (const e of done) { const cur = y.subs && y.subs[e.sub]; if (cur && !cur.gone && cur.text === e.to) M.setSub(y, e.sub, { text: e.from }, now); }
+      });
+      if (typed && input.isConnected && input.value === typed.to) input.value = typed.from;
+    };
+    const n = done.length + (typed ? 1 : 0);
+    toast(`${n === 1 ? 'Subtask' : `${n} subtasks`} corrected${skipped ? `. ${skipped} changed meanwhile and ${skipped === 1 ? 'was' : 'were'} left as ${skipped === 1 ? 'it is' : 'they are'}` : ''}`, { action: 'Undo', onAction: undo });
+  }, 'Corrected subtasks');
 }
 
 /* ---------- the task page ---------- */
@@ -645,6 +708,12 @@ function buildDetail(t) {
   const subsEl = h('div', { class: 'subs' });
   const subsCount = h('small', {});
   const subInput = h('input', { id: 'sub-input', type: 'text', dir: 'auto', maxlength: '200', placeholder: 'Add a subtask', 'aria-label': 'Add a subtask', enterkeyhint: 'done', autocomplete: 'off' });
+  const fixSubs = h('button', { type: 'button', class: 'link-btn fix-btn sub-fix', title: 'Correct spelling and grammar in the subtasks' }, 'Correct');
+  fixSubs.addEventListener('click', async () => {
+    if (fixSubs.disabled) return;
+    fixSubs.disabled = true; fixSubs.textContent = 'Checking';
+    try { await correctSubtasks(id, subInput); } finally { fixSubs.disabled = false; fixSubs.textContent = 'Correct'; }
+  });
   const subForm = h('form', { class: 'sub-add', autocomplete: 'off', onsubmit: (e) => {
     e.preventDefault();
     const v = subInput.value.replace(/\s+/g, ' ').trim();
@@ -695,7 +764,7 @@ function buildDetail(t) {
     quickRow,
     h('div', { class: 'field field-who' }, h('label', { for: 'f-who' }, 'Waiting on'), who),
     h('section', { class: 'prog' }, h('div', { class: 'sec-t' }, h('h2', {}, 'Progress'), progText), h('div', { class: 'prog-bar' }, progBar), range, progNote),
-    h('section', { class: 'subsec' }, h('div', { class: 'sec-t' }, h('h2', {}, 'Subtasks'), subsCount), subsEl, subForm),
+    h('section', { class: 'subsec' }, h('div', { class: 'sec-t' }, h('h2', {}, 'Subtasks'), subsCount, fixSubs), subsEl, subForm),
     h('div', { class: 'field field-notes' }, h('div', { class: 'field-top' }, h('label', { for: 'f-notes' }, 'Notes'), fixNotes), notes),
     h('section', { class: 'updates' },
       h('h2', {}, 'Updates', count),
@@ -1034,7 +1103,7 @@ function openMenu() {
     store.connected() ? item('phone', 'Connect another device', 'Show a code or link for your phone or laptop', openDeviceSheet) : null,
     item('sync', store.connected() ? 'Sync and connection' : 'Connect GitHub', store.connected() ? S.cfg.repo : 'Sync between devices and attach files', store.connected() ? openSyncSheet : () => openSetup()),
     item('note', 'How it works', 'A one-minute guide', openHelp),
-    h('p', { class: 'menu-ver' }, 'My Tasks 3.0', h('br'), 'Created by ', h('b', {}, 'Ahmed Alwan')));
+    h('p', { class: 'menu-ver' }, 'My Tasks 3.1', h('br'), 'Created by ', h('b', {}, 'Ahmed Alwan')));
   openSheet({ title: 'Menu', body });
 }
 
@@ -1221,13 +1290,13 @@ function openHelp() {
       li('List.', 'Today, All, Waiting and Done. Type in the box at the top for a quick task.'),
       li('Task page.', 'Tap a task to open it. Add subtasks and tick them, and the progress bar fills by itself. Write updates and attach emails, Word files, PDFs or photos up to 25 MB each.'),
       li('Finish.', 'Tap the circle. A repeating task then adds its next copy, and asks first if you tick a copy before its date.'),
-      li('Correct.', 'Press Correct beside a title, the notes or an update to fix spelling and grammar. Every change is marked, and a tap on one keeps your own words.'),
+      li('Correct.', 'Press Correct beside a title, the notes, the subtasks or an update to fix spelling and grammar. Every change is marked, and a tap on one keeps your own words.'),
       li('Reminders.', 'Menu, Reminders turns on a morning notification on this device with what is due today and what is late. Turn it on once on each device.'),
       li('Report.', 'Menu, Copy week summary gives a text you can paste into an email. Export to Excel gives every task.'),
       li('Sync.', 'Changes save to your private GitHub repo and show on your other devices within about 15 seconds. Without a connection they wait on the device and go up later.'),
       li('Older tasks.', 'Tasks finished more than 30 days ago move to List, Done, Show older finished tasks.'),
       li('Home Screen.', 'On the phone, use the browser menu to add this page to the Home Screen. It then opens like an app.')),
-    h('p', { class: 'help-by' }, 'My Tasks 3.0, created by ', h('b', {}, 'Ahmed Alwan'), '.')) });
+    h('p', { class: 'help-by' }, 'My Tasks 3.1, created by ', h('b', {}, 'Ahmed Alwan'), '.')) });
 }
 
 /* ---------- the app's mark ---------- */
