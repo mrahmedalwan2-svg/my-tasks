@@ -503,15 +503,24 @@ await step('dashboard: the numbers match the data, the charts are drawn, and a t
   for (const [key, val] of [['overdue', o.overdue], ['today', o.today], ['doing', o.doing], ['waiting', o.waiting], ['doneweek', o.doneWeek]]) assert((await laptop.page.locator(`[data-stat="${key}"]`).textContent()) === String(val), `${key} should show ${val}`);
   assert(o.open > 0 && (await laptop.page.locator('.donut-n').textContent()) === String(o.open), 'the ring shows the open count');
   assert((await laptop.page.locator('.cols7:not(.is-weeks) .colc').count()) === 7, 'seven day columns');
-  assert((await laptop.page.locator('.panel-h h2', { hasText: 'By account' }).count()) === 1 && (await laptop.page.locator('.panel-h h2', { hasText: 'By person' }).count()) === 1, 'bars by account and by person');
+  const accts = await laptop.page.evaluate(async () => { const st = await import('./js/store.js'); return st.S.data.settings.accounts.map((a) => a.name); });
+  const cards = await laptop.page.locator('.acc-card b[dir]').allTextContents();
+  assert(cards.length >= 1 && cards.every((n) => accts.includes(n) || n === 'No account'), 'a card for each account with tasks: ' + cards.join(', '));
+  const north = await laptop.page.evaluate(async () => { const m = await import('./js/model.js'); const st = await import('./js/store.js'); const id = st.S.data.settings.accounts.find((a) => a.name === 'North field').id; const r = m.breakdown(m.liveTasks(st.S.data), (t) => t.account).find((x) => x.key === id); return { pct: Math.round((r.done / (r.open + r.done)) * 100), open: r.open }; });
+  const card = laptop.page.locator('.acc-card', { hasText: 'North field' });
+  assert((await card.locator('.acc-pct b').textContent()) === `${north.pct}%` && (await card.locator('.acc-nums').textContent()).startsWith(`${north.open} open`), 'the North field card shows its own numbers');
+  assert((await laptop.page.locator('.panel-h h2', { hasText: 'Workload by person' }).count()) === 1 && (await laptop.page.locator('.panel-h h2', { hasText: 'Recent activity' }).count()) === 1, 'workload and recent activity are drawn');
   assert((await laptop.page.locator('.hbar', { hasText: 'Me' }).count()) === 1 && (await laptop.page.locator('.hbar', { hasText: 'Omar' }).count()) === 1, 'Me and Omar each have a bar');
+  assert((await laptop.page.locator('.act').count()) >= 1 && (await laptop.page.locator('.legend-row .sw.is-new').count()) === 1, 'activity rows and the created and finished chart');
   await shot(laptop.page, '20-laptop-dashboard');
   await laptop.page.locator('.kpi', { hasText: 'Waiting' }).click();
   await until(async () => (await laptop.page.locator('.tab.is-on').getAttribute('data-view')) === 'waiting', 'the Waiting number opens the Waiting list');
   await nav(laptop.page, 'home');
-  await laptop.page.locator('.hbar', { hasText: 'North field' }).click();
-  await until(async () => (await laptop.page.locator('.chip.is-on').textContent()).includes('North field') && (await laptop.page.locator('.tab.is-on').getAttribute('data-view')) === 'all', 'an account bar filters the list');
-  await acctFilter(laptop.page, 'All accounts').click();
+  await card.click();
+  await until(async () => (await laptop.page.locator('.side-acc.is-on').textContent()).includes('North field') && (await laptop.page.locator('.tab.is-on').getAttribute('data-view')) === 'all', 'an account card filters the list');
+  assert((await laptop.page.locator('#bar-filter').isVisible()) && (await laptop.page.locator('#bar-filter').textContent()).includes('North field'), 'the top bar shows the filter');
+  await laptop.page.locator('#bar-filter .bar-filter-x').click();
+  await until(async () => (await laptop.page.locator('.side-acc.is-on').textContent()).includes('All accounts') && (await laptop.page.locator('#bar-filter').isHidden()), 'the cross on the filter shows all accounts again');
   await nav(laptop.page, 'home');
   await laptop.page.locator('.hbar', { hasText: 'Omar' }).click();
   await until(() => laptop.page.locator('.sec-h', { hasText: 'Results for "Omar"' }).count(), 'a person bar searches for that person');
@@ -523,6 +532,53 @@ await step('dashboard: the numbers match the data, the charts are drawn, and a t
   await until(() => phone.page.locator('.donut').count(), 'dashboard on the phone');
   await shot(phone.page, '21-phone-dashboard');
   await nav(laptop.page, 'list'); await nav(phone.page, 'list');
+});
+
+await step('list: group by status, priority or due date with the right counts; a group folds away and stays folded; the plus sits in the phone tab bar', async () => {
+  const p = laptop.page;
+  await view(p, 'all');
+  // One late task for the check, taken away again at the end.
+  const lateId = await p.evaluate(async () => {
+    const m = await import('./js/model.js'); const st = await import('./js/store.js');
+    let id = null;
+    st.mutate((d, now) => { const t = m.newTask({ title: 'Late for the grouping check', due: m.addDays(m.today(), -2) }, now); d.tasks[t.id] = t; id = t.id; });
+    return id;
+  });
+  const want = await p.evaluate(async () => {
+    const m = await import('./js/model.js'); const st = await import('./js/store.js');
+    const open = m.liveTasks(st.S.data).filter((t) => t.status !== 'done'); const t0 = m.today();
+    const n = (f) => open.filter(f).length;
+    return { 's-doing': n((t) => t.status === 'doing'), 's-waiting': n((t) => t.status === 'waiting'), 's-todo': n((t) => t.status === 'todo'),
+      'p-1': n((t) => m.prioOf(t) === 1), 'p-0': n((t) => m.prioOf(t) === 0), 'p--1': n((t) => m.prioOf(t) === -1),
+      'd-late': n((t) => t.due && t.due < t0), 'd-today': n((t) => t.due === t0), 'd-none': n((t) => !t.due), open: open.length };
+  });
+  const count = async (key) => { const el = p.locator(`#list .sec-h[data-sec="${key}"] small`); return (await el.count()) ? Number(await el.textContent()) : 0; };
+  for (const [group, keys] of [['status', ['s-doing', 's-waiting', 's-todo']], ['priority', ['p-1', 'p-0', 'p--1']], ['due', ['d-late', 'd-today', 'd-none']]]) {
+    await p.click(`.grp .seg2-b[data-group="${group}"]`);
+    await until(async () => (await p.locator(`.grp .seg2-b[data-group="${group}"]`).getAttribute('aria-pressed')) === 'true', `grouped by ${group}`);
+    for (const key of keys) assert((await count(key)) === want[key], `${key}: ${await count(key)} shown, ${want[key]} in the data`);
+    assert((await p.locator('#list .row').count()) === want.open, `every open task shows once when grouped by ${group}`);
+  }
+  assert((await p.locator('#list .sec-h[data-sec="d-late"]').getAttribute('class')).includes('is-late'), 'the Overdue group is marked late');
+  await shot(p, '22b-laptop-group-by-due');
+  // Fold a group: its rows go away, and it stays folded after a reload.
+  const first = p.locator('#list .sec-h').first();
+  const key = await first.getAttribute('data-sec');
+  const inGroup = await count(key);
+  await first.locator('.sec-fold').click();
+  await until(async () => (await p.locator('#list .row').count()) === want.open - inGroup, 'the folded group hides its rows');
+  await p.reload();
+  await view(p, 'all');
+  assert((await p.locator(`#list .sec-h[data-sec="${key}"] .sec-fold`).getAttribute('aria-expanded')) === 'false' && (await p.locator('#list .row').count()) === want.open - inGroup, 'still folded after a reload');
+  await p.locator(`#list .sec-h[data-sec="${key}"] .sec-fold`).click();
+  await until(async () => (await p.locator('#list .row').count()) === want.open, 'unfolded');
+  await p.click('.grp .seg2-b[data-group="account"]');
+  await until(async () => (await p.locator('.grp .seg2-b[data-group="account"]').getAttribute('aria-pressed')) === 'true', 'back to accounts');
+  await p.evaluate(async (id) => { const st = await import('./js/store.js'); st.deleteTask(id); }, lateId);
+  await until(() => !remoteTask('Late for the grouping check'), 'the check task is gone again', 15000);
+  await synced(p);
+  // The phone: the red plus is the middle of the tab bar, and it opens a new task.
+  assert(await phone.page.locator('#tabbar > :nth-child(3)#fab').isVisible(), 'the plus is the third item of the phone tab bar');
 });
 
 await step('board: four columns; a card moves by its menu and, on a computer, by dragging; Undo puts it back', async () => {

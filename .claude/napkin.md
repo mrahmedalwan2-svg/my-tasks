@@ -55,6 +55,10 @@
    Do instead: in tests pick it with `acctFilter(page, name)` (`.chip:visible, .side-acc:visible`); the chip row is hidden from 960 px.
 8. **[2026-12-20] Reminders come from a scheduled job in the data repo, not from the page**
    Do instead: change the time in `.github/workflows/reminders.yml` (cron is UTC; the owner is at UTC+4, so 04:30 UTC is 08:30 for him). Keep `reminders/` in this repo as the neutral copy.
+9. **[2026-12-20] A sync can redraw a screen in the middle of what the user is doing**
+   Do instead: keep any in-flight UI intent (a smooth board scroll, a folded group, a typed box) outside the redrawn DOM and re-apply it after the redraw (see `boardJump` in `js/views.js`).
+10. **[2026-12-20] Several texts go to the checker in one request**
+   Do instead: join them with a blank line (`SEP`) and give each text only the suggestions inside its own range (`splitMatches`).
 
 ## User Directives
 1. **[2026-12-20] The owner wants a real task manager, not a plain list**

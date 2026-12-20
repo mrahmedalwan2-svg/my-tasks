@@ -9,12 +9,12 @@ The app is only these files. Your tasks are not in this repo. They are saved in 
 
 ## What it does
 
-- **Look.** On a computer: a dark side rail with the four screens and your accounts, white cards on a light page, and the list as a table with columns for status, priority, person, due date and progress. On a phone: a bottom tab bar, a red button for a new task, and one line of labels under each task.
-- **Dashboard.** What is late and what is due today, with flat charts of the open tasks by status, account and person, the next 7 days, and the tasks finished per week. A tap on a number or a bar opens those tasks.
+- **Look.** On a computer: a dark side rail with the four screens, your accounts and the creator card, white cards on a light page, and the list as a table with columns for status, priority, person, due date and progress. On a phone: a bottom tab bar with the red plus for a new task in the middle, and one line of labels under each task.
+- **Dashboard.** A greeting with a health check (on track, needs attention, behind), five numbers, a card for each account with how far it is and how it is doing, what needs attention, the next 7 days, tasks created and finished per week, open tasks by status, the workload of each person by status, and the latest activity. A tap on a number, card, bar or line opens those tasks.
 - **Board.** Four columns: To do, In progress, Waiting, Done. Move a card with its menu, or drag it on a computer.
 - **Calendar.** Month or week. Pick a day to see what is due and to add a task for it. On a computer, drag a task to another day to change its date.
-- **List.** Today, All, Waiting and Done, with a one-line box for a quick task. Search looks in titles, people, subtasks, notes, updates and file names.
-- **Task page.** High, Medium or Low priority, the person it is assigned to, who you are waiting on, a repeat, notes, and subtasks. Ticking subtasks fills the progress bar. Without subtasks you set the progress by hand.
+- **List.** Today, All, Waiting and Done, with a one-line box for a quick task. In All, group the tasks by account, status, priority or due date. A tap on a group heading folds it away. Search looks in titles, people, subtasks, notes, updates and file names.
+- **Task page.** The details as one list of fields: priority, account, the person it is assigned to, due date, repeat and who you are waiting on. Then progress, subtasks, notes, and the history of updates and status changes on one thread. Ticking subtasks fills the progress bar. Without subtasks you set the progress by hand.
 - Write updates. Each one is stamped with the time. Attach files up to 25 MB each.
 - A repeating task adds its next copy when you finish it, and asks first if you tick a copy before its date.
 - Attached Outlook `.msg` and `.eml` emails open as readable text, on the phone too. They are read in the background with a time limit, so a damaged file cannot freeze the page.

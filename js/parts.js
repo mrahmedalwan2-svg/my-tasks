@@ -19,7 +19,11 @@ export function faceColor(name) {
   for (const ch of String(name || '').trim().toLowerCase()) n = (n * 31 + ch.codePointAt(0)) >>> 0;
   return FACES[n % FACES.length];
 }
-export const avatar = (name) => h('span', { class: 'av', title: `Assigned to ${name}`, style: { background: faceColor(name) } }, initials(name));
+// The owner of the app. "Me" on a task means him, and his face is the red one.
+export const OWNER = 'Ahmed Alwan';
+export const avatar = (name) => (name === 'Me'
+  ? h('span', { class: 'av me-av is-me', title: `Me, ${OWNER}` }, initials(OWNER))
+  : h('span', { class: 'av', title: `Assigned to ${name}`, style: { background: faceColor(name) } }, initials(name)));
 
 export const statusPill = (t) => h('span', { class: `st st-${t.status}` }, h('i', { class: 'st-dot' }), M.STATUS_LABEL[t.status] || 'To do');
 

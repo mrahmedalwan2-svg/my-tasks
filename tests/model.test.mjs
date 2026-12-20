@@ -420,4 +420,47 @@ test('export and copy as text carry the new details', () => {
   assert.ok(M.matches(t, 'ali drums', 'North field'), 'search finds the person and a subtask');
 });
 
+
+/* ---------- version 4: account cards, workload, activity, created vs finished ---------- */
+
+test('breakdown: open tasks by status, late ones and finished ones, per key', () => {
+  const T2 = '2026-12-21';
+  const mk = (id, props) => ({ id, title: id, status: 'todo', due: '', createdAt: 1, ...props });
+  const tasks = [mk('a', { account: 'x', status: 'doing', due: '2026-12-01' }), mk('b', { account: 'x', status: 'waiting' }), mk('c', { account: 'x', status: 'done' }), mk('d', { account: 'y', due: '2026-12-20' }), mk('e', { account: 'y', due: T2 }), mk('f', { account: 'x' })];
+  const rows = Object.fromEntries(M.breakdown(tasks, (t) => t.account, T2).map((r) => [r.key, r]));
+  assert.deepEqual(rows.x, { key: 'x', open: 3, late: 1, todo: 1, doing: 1, waiting: 1, done: 1 });
+  assert.deepEqual(rows.y, { key: 'y', open: 2, late: 1, todo: 2, doing: 0, waiting: 0, done: 0 });
+});
+
+test('health: on track with nothing late; behind with three late or a third of the open ones', () => {
+  assert.equal(M.healthOf(5, 0), 'ok');
+  assert.equal(M.healthOf(13, 2), 'warn');
+  assert.equal(M.healthOf(20, 3), 'bad');
+  assert.equal(M.healthOf(2, 1), 'bad');
+  assert.equal(M.healthOf(0, 0), 'ok');
+  assert.equal(M.HEALTH_LABEL.warn, 'Needs attention');
+});
+
+test('recent activity: notes, files and status changes from every task, newest first, deleted ones left out', () => {
+  const a = { id: 'a', title: 'A', updates: { u1: { id: 'u1', at: 100, kind: 'note', text: 'first' }, u2: { id: 'u2', at: 300, kind: 'status', text: 'doing' }, u3: { id: 'u3', at: 500, gone: true } } };
+  const b = { id: 'b', title: 'B', updates: { v1: { id: 'v1', at: 200, kind: 'note', text: '', files: [{ name: 'x.pdf' }] } } };
+  const list = M.recentActivity([a, b], 2);
+  assert.deepEqual(list.map((x) => [x.task.id, x.u.id]), [['a', 'u2'], ['b', 'v1']]);
+  assert.equal(M.recentActivity([a, b]).length, 3);
+  assert.deepEqual(M.recentActivity([{ id: 'c', updates: {} }]), []);
+});
+
+test('overview weeks count the tasks created as well as the ones finished', () => {
+  const T2 = '2026-12-21';
+  const at = (d, h = 10) => M.parseYmd(d).getTime() + h * 3600000;
+  const tasks = [
+    { id: '1', status: 'done', createdAt: at('2026-12-14'), doneAt: at('2026-12-21') },
+    { id: '2', status: 'todo', createdAt: at('2026-12-20') },
+    { id: '3', status: 'todo', createdAt: at('2026-12-01') },
+  ];
+  const w = M.overview(tasks, T2).weeks;
+  assert.equal(w.length, 6);
+  assert.deepEqual(w.map((x) => [x.from, x.created, x.count]), [['2026-11-15', 0, 0], ['2026-11-22', 0, 0], ['2026-11-29', 1, 0], ['2026-12-06', 0, 0], ['2026-12-13', 1, 0], ['2026-12-20', 1, 1]]);
+});
+
 console.log(`\n${passed} checks passed${process.exitCode ? ', SOME FAILED' : ''}`);

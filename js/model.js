@@ -357,7 +357,8 @@ export function overview(tasks, t = today()) {
   const weeks = [];
   for (let i = 5; i >= 0; i--) {
     const from = addDays(week0, -7 * i);
-    weeks.push({ from, count: done.filter((x) => x.doneAt >= at(from) && x.doneAt < at(addDays(from, 7))).length });
+    const to = at(addDays(from, 7));
+    weeks.push({ from, count: done.filter((x) => x.doneAt >= at(from) && x.doneAt < to).length, created: tasks.filter((x) => x.createdAt >= at(from) && x.createdAt < to).length });
   }
   const late = open.filter((x) => x.due && x.due < t);
   const waiting = open.filter((x) => x.status === 'waiting');
@@ -387,6 +388,36 @@ export function tally(tasks, keyOf, t = today()) {
     if (x.due && x.due < t) r.late++;
   }
   return [...map.values()];
+}
+
+// Tasks counted by a key (an account, a person): open ones by status, late ones, and finished ones.
+export function breakdown(tasks, keyOf, t = today()) {
+  const map = new Map();
+  for (const x of tasks) {
+    const k = keyOf(x);
+    if (!map.has(k)) map.set(k, { key: k, open: 0, late: 0, todo: 0, doing: 0, waiting: 0, done: 0 });
+    const r = map.get(k);
+    if (x.status === 'done') { r.done++; continue; }
+    r.open++;
+    if (x.status === 'doing' || x.status === 'waiting') r[x.status]++; else r.todo++;
+    if (x.due && x.due < t) r.late++;
+  }
+  return [...map.values()];
+}
+
+// How a group of tasks is doing, from how many are late: ok, warn or bad.
+export function healthOf(open, late) {
+  if (!late) return 'ok';
+  return late >= 3 || late / Math.max(1, open) > 0.3 ? 'bad' : 'warn';
+}
+export const HEALTH_LABEL = { ok: 'On track', warn: 'Needs attention', bad: 'Behind' };
+
+// The latest things that happened across tasks (notes, files, status changes), newest first.
+export function recentActivity(tasks, limit = 8) {
+  const out = [];
+  for (const t of tasks) for (const u of liveUpdates(t)) out.push({ task: t, u });
+  out.sort((a, b) => b.u.at - a.u.at || (a.u.id < b.u.id ? 1 : -1));
+  return out.slice(0, limit);
 }
 
 // The days a month calendar shows: whole weeks, Sunday first.

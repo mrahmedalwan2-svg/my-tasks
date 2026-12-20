@@ -36,11 +36,11 @@ export function renderHome(root, ctx) {
   const said = late && due ? `${plural(late, 'task is', 'tasks are')} late and ${due} ${due === 1 ? 'is' : 'are'} due today.`
     : late ? `${plural(late, 'task is', 'tasks are')} late.`
       : due ? `${plural(due, 'task is', 'tasks are')} due today.` : 'Nothing is late and nothing is due today.';
-  const health = !late ? ['ok', 'On track'] : late <= 2 ? ['warn', 'Needs attention'] : ['bad', 'Behind'];
+  const health = M.healthOf(o.open, late);
   const hero = h('div', { class: 'hero' },
     h('div', { class: 'hero-t' }, h('h2', {}, hour < 12 ? 'Good morning' : hour < 17 ? 'Good afternoon' : 'Good evening'), h('p', {}, said)),
     h('div', { class: 'hero-side' },
-      h('span', { class: `health is-${health[0]}`, title: 'Based on how many tasks are late' }, h('i', {}), health[1]),
+      h('span', { class: `health is-${health}`, title: 'Based on how many tasks are late' }, h('i', {}), M.HEALTH_LABEL[health]),
       h('span', { class: 'hero-open' }, h('b', {}, String(o.open)), ` open ${o.open === 1 ? 'task' : 'tasks'}`)));
 
   const kpi = (key, n, label, caption, ic, run, alert) => h('button', { type: 'button', class: `kpi kpi-${key}${alert && n ? ' is-alert' : ''}`, onclick: run, 'aria-label': `${label}: ${n}. ${caption}` },
@@ -53,6 +53,26 @@ export function renderHome(root, ctx) {
     kpi('doing', o.doing, 'In progress', o.todo ? `${o.todo} not started` : 'Nothing left to start', 'play', () => ctx.go('board', { col: 'doing' })),
     kpi('waiting', o.waiting, 'Waiting', o.waiting ? (waitDays ? `Longest: ${plural(waitDays, 'day', 'days')}` : 'Since today') : 'On nobody', 'pause', () => ctx.goList('waiting')),
     kpi('doneweek', o.doneWeek, 'Done this week', 'Since Sunday', 'check', () => ctx.goList('done')));
+
+  // Accounts, like projects: how far each one is and how it is doing. A tap filters by it.
+  const byAcc = new Map(M.breakdown(tasks, (x) => ctx.knownAccount(x), t0).map((r) => [r.key, r]));
+  const accRows = [...ctx.accounts().map((a) => ({ id: a.id, name: a.name, color: a.color })), { id: '', name: 'No account', color: '#BEC4C9' }]
+    .filter((a) => byAcc.has(a.id));
+  const accCard = (a) => {
+    const r = byAcc.get(a.id);
+    const all = r.open + r.done;
+    const pct = all ? Math.round((r.done / all) * 100) : 0;
+    const hl = M.healthOf(r.open, r.late);
+    return h('button', { type: 'button', class: 'acc-card', style: { '--acc': a.color }, 'aria-label': `${a.name}: ${r.open} open, ${r.late} late, ${pct}% done`, onclick: () => ctx.filterAccount(a.id || '__none') },
+      h('span', { class: 'acc-top' }, h('i', { class: 'acc-sw' }), h('b', { dir: 'auto' }, a.name)),
+      h('span', { class: 'acc-pct' }, h('b', {}, `${pct}%`), h('small', {}, 'done')),
+      h('span', { class: 'acc-bar' }, h('i', { style: { width: `${pct}%` } })),
+      h('span', { class: 'acc-nums' }, h('span', {}, h('b', {}, String(r.open)), ' open'), r.late ? h('span', { class: 'is-late' }, h('b', {}, String(r.late)), ' late') : null, h('span', {}, h('b', {}, String(r.done)), ' done')),
+      h('span', { class: `acc-health is-${hl}` }, h('i', {}), M.HEALTH_LABEL[hl]));
+  };
+  const accounts = accRows.length ? h('section', { class: 'acc-sec', 'aria-label': 'Accounts' },
+    h('header', { class: 'sec-head' }, h('h2', {}, 'Accounts'), h('small', {}, `${accRows.length}`)),
+    h('div', { class: 'acc-cards' }, accRows.map(accCard))) : null;
 
   // What needs you first: late tasks, then today's.
   const g = M.todayGroups(tasks, t0);
@@ -75,6 +95,22 @@ export function renderHome(root, ctx) {
       h('span', { class: 'colc-s' }, String(dt.getDate())));
   }));
 
+  // Created and finished per week, side by side.
+  const maxW = Math.max(1, ...o.weeks.map((w) => Math.max(w.count, w.created)));
+  const trend = o.weeks.some((w) => w.count || w.created)
+    ? panel('Created and finished', 'Last 6 weeks', h('div', {},
+      h('div', { class: 'cols7 is-weeks' }, o.weeks.map((w, i) => {
+        const last = i === o.weeks.length - 1;
+        const dt = M.parseYmd(w.from);
+        return h('div', { class: `colc${last ? ' is-now' : ''}`, 'aria-label': `Week of ${M.fmtDate(w.from, { weekdayName: false })}: ${w.created} created, ${w.count} finished` },
+          h('span', { class: 'pair' },
+            h('span', { class: 'pair-col is-new' }, h('small', {}, w.created ? String(w.created) : ''), h('i', { style: { height: `${Math.round((w.created / maxW) * 100)}%` } })),
+            h('span', { class: 'pair-col is-done' }, h('small', {}, w.count ? String(w.count) : ''), h('i', { style: { height: `${Math.round((w.count / maxW) * 100)}%` } }))),
+          h('span', { class: 'colc-l' }, last ? 'This week' : `${dt.getDate()} ${MONTH_NAMES[dt.getMonth()].slice(0, 3)}`));
+      })),
+      h('div', { class: 'legend-row' }, h('span', {}, h('i', { class: 'sw is-new' }), 'Created'), h('span', {}, h('i', { class: 'sw is-done' }), 'Finished'))), null, 'check')
+    : null;
+
   // Open tasks by status.
   const parts = [
     { key: 'todo', label: 'To do', value: o.todo, color: STATUS_COLOR.todo },
@@ -86,44 +122,39 @@ export function renderHome(root, ctx) {
       h('i', { class: 'sw', style: { background: p.color } }), h('span', {}, p.label), h('b', {}, String(p.value)),
       h('small', {}, o.open ? `${Math.round((p.value / o.open) * 100)}%` : '0%')))));
 
-  const hbar = (label, sw, r, max, run) => h('button', { type: 'button', class: 'hbar', onclick: run, 'aria-label': `${label}: ${r.open} open${r.late ? `, ${r.late} late` : ''}` },
-    h('span', { class: 'hbar-l', dir: 'auto' }, sw ? h('i', { class: 'sw', style: { background: sw } }) : null, label),
-    h('span', { class: 'hbar-track' }, h('i', { class: 'hbar-fill', style: { width: `${Math.max(4, (r.open / max) * 100)}%` } },
-      r.late ? h('i', { class: 'hbar-late', style: { width: `${(r.late / r.open) * 100}%` } }) : null)),
-    h('span', { class: 'hbar-n' }, String(r.open), r.late ? h('small', {}, `${r.late} late`) : null));
-
-  // By account, in your own order.
-  const accTally = new Map(M.tally(tasks, (x) => ctx.knownAccount(x), t0).map((r) => [r.key, r]));
-  const accRows = [...ctx.accounts().map((a) => ({ id: a.id, name: a.name, color: a.color })), { id: '', name: 'No account', color: '#BEC4C9' }]
-    .filter((a) => accTally.has(a.id));
-  const maxAcc = Math.max(1, ...accRows.map((a) => accTally.get(a.id).open));
-  const byAccount = accRows.length
-    ? h('div', { class: 'hbars' }, accRows.map((a) => hbar(a.name, a.color, accTally.get(a.id), maxAcc, () => ctx.filterAccount(a.id || '__none'))))
-    : h('p', { class: 'muted' }, 'No open tasks.');
-
-  // By person, shown once a task is assigned to somebody.
-  const people = M.tally(tasks, (x) => (x.assignee || '').trim(), t0).sort((a, b) => (b.key === '') - (a.key === '') || b.open - a.open || a.key.localeCompare(b.key));
+  // Workload: each person's open tasks, split by status. "Me" stands for tasks assigned to nobody else.
+  const people = M.breakdown(tasks, (x) => (x.assignee || '').trim(), t0).filter((r) => r.open)
+    .sort((a, b) => (b.key === '') - (a.key === '') || b.open - a.open || a.key.localeCompare(b.key));
   const maxP = Math.max(1, ...people.map((r) => r.open));
-  const byPerson = people.some((r) => r.key)
-    ? panel('By person', '', h('div', { class: 'hbars' }, people.map((r) => hbar(r.key || 'Me', '', r, maxP, () => (r.key ? ctx.search(r.key) : ctx.goList('all'))))), null, 'user')
+  const seg = (n, cls) => (n ? h('i', { class: `wl-${cls}`, style: { width: `${(n / maxP) * 100}%` } }) : null);
+  const workload = people.length
+    ? panel('Workload by person', `${people.length} ${people.length === 1 ? 'person' : 'people'}`, h('div', {},
+      h('div', { class: 'hbars' }, people.map((r) => {
+        const name = r.key || 'Me';
+        return h('button', { type: 'button', class: 'hbar wl-row', onclick: () => (r.key ? ctx.search(r.key) : ctx.goList('all')), 'aria-label': `${name}: ${r.open} open (${r.todo} to do, ${r.doing} in progress, ${r.waiting} waiting)${r.late ? `, ${r.late} late` : ''}` },
+          h('span', { class: 'hbar-l', dir: 'auto' }, avatar(name), h('span', { class: 'hbar-name' }, name)),
+          h('span', { class: 'hbar-track wl-track' }, seg(r.todo, 'todo'), seg(r.doing, 'doing'), seg(r.waiting, 'waiting')),
+          h('span', { class: 'hbar-n' }, String(r.open), r.late ? h('small', {}, `${r.late} late`) : null));
+      })),
+      h('div', { class: 'legend-row' }, parts.map((p) => h('span', {}, h('i', { class: 'sw', style: { background: p.color } }), p.label)))), null, 'user')
     : null;
 
-  // Finished per week, once something has been finished.
-  const maxW = Math.max(1, ...o.weeks.map((w) => w.count));
-  const doneWeeks = o.weeks.some((w) => w.count)
-    ? panel('Finished per week', '', h('div', { class: 'cols7 is-weeks' }, o.weeks.map((w, i) => {
-      const last = i === o.weeks.length - 1;
-      const dt = M.parseYmd(w.from);
-      return h('div', { class: `colc${last ? ' is-now' : ''}`, 'aria-label': `Week of ${M.fmtDate(w.from, { weekdayName: false })}: ${w.count} finished` },
-        h('span', { class: 'colc-v' }, w.count ? String(w.count) : ''),
-        h('span', { class: 'colc-track' }, h('i', { style: { height: `${Math.round((w.count / maxW) * 100)}%` } })),
-        h('span', { class: 'colc-l' }, last ? 'This week' : `${dt.getDate()} ${MONTH_NAMES[dt.getMonth()].slice(0, 3)}`));
-    })), null, 'check')
-    : null;
+  // What happened lately, across all tasks.
+  const recent = M.recentActivity(tasks, 6);
+  const activity = recent.length ? panel('Recent activity', '', h('div', { class: 'acts' }, recent.map(({ task, u }) => {
+    const files = (u.files || []).length;
+    const what = u.kind === 'status' ? M.statusLine(u, task)
+      : u.text ? u.text.replace(/\s+/g, ' ') : `Attached ${plural(files, 'file', 'files')}`;
+    const mark = u.kind === 'status' ? ring(u.text, 18) : icon(files && !u.text ? 'clip' : 'note', 16);
+    return h('button', { type: 'button', class: 'act', onclick: () => ctx.openTask(task.id) },
+      h('span', { class: `act-ic${u.kind === 'status' ? ' is-status' : ''}` }, mark),
+      h('span', { class: 'act-b' }, h('b', { dir: 'auto' }, task.title || 'Untitled'), h('span', { dir: 'auto' }, what)),
+      h('time', {}, M.ago(u.at)));
+  })), null, 'clock') : null;
 
-  root.replaceChildren(hero, kpis, h('div', { class: 'home-grid' },
-    h('div', { class: 'home-main' }, attention, panel('Next 7 days', dueSoon ? `${dueSoon} due` : 'Nothing due', week, null, 'calendar'), doneWeeks),
-    h('div', { class: 'home-side' }, panel('Open tasks by status', '', status, null, 'grid'), panel('By account', '', byAccount, null, 'list'), byPerson)));
+  root.replaceChildren(hero, kpis, ...(accounts ? [accounts] : []), h('div', { class: 'home-grid' },
+    h('div', { class: 'home-main' }, attention, panel('Next 7 days', dueSoon ? `${dueSoon} due` : 'Nothing due', week, null, 'calendar'), trend),
+    h('div', { class: 'home-side' }, panel('Open tasks by status', '', status, null, 'grid'), workload, activity)));
 }
 
 function welcome(ctx) {
@@ -142,6 +173,7 @@ function welcome(ctx) {
 /* ---------- board ---------- */
 
 const COLS = [['todo', 'To do'], ['doing', 'In progress'], ['waiting', 'Waiting'], ['done', 'Done']];
+let boardJump = null;   // the column the switcher is scrolling to, for a short while
 const DONE_DAYS = 14;
 
 export function renderBoard(root, ctx) {
@@ -156,7 +188,14 @@ export function renderBoard(root, ctx) {
   const old = root.querySelector('.board');
   const keepX = old ? old.scrollLeft : null;
   const board = h('div', { class: 'board' }, COLS.map(([key, title]) => column(key, title, items[key], ctx)));
-  const jump = (key, smooth) => { const el = board.querySelector(`.bcol[data-status="${key}"]`); if (el) board.scrollTo({ left: el.offsetLeft, behavior: smooth ? 'smooth' : 'auto' }); };
+  // A tap on the switcher scrolls smoothly. If a sync redraws the board meanwhile, the
+  // new board goes straight to that column instead of stopping halfway.
+  const jump = (key, smooth) => {
+    const el = board.querySelector(`.bcol[data-status="${key}"]`);
+    if (!el) return;
+    if (smooth) boardJump = { key, until: Date.now() + 1500 };
+    board.scrollTo({ left: el.offsetLeft, behavior: smooth ? 'smooth' : 'auto' });
+  };
   const seg = h('div', { class: 'bseg' }, COLS.map(([key, title]) => h('button', { type: 'button', class: 'bseg-b', dataset: { col: key }, onclick: () => jump(key, true) }, title, h('small', {}, String(items[key].length)))));
   const mark = () => {
     let best = COLS[0][0], dist = Infinity;
@@ -166,6 +205,7 @@ export function renderBoard(root, ctx) {
   board.addEventListener('scroll', mark, { passive: true });
   root.replaceChildren(seg, board);
   if (ctx.ui.boardCol) { jump(ctx.ui.boardCol, false); ctx.ui.boardCol = null; }
+  else if (boardJump && Date.now() < boardJump.until) jump(boardJump.key, false);
   else if (keepX !== null) board.scrollLeft = keepX;
   mark();
 }

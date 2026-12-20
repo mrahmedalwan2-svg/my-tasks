@@ -6,8 +6,8 @@ import * as M from './model.js';
 import * as store from './store.js';
 import { S } from './store.js';
 import { h, icon, ring, openLayer, closeLayer, layerCount, openSheet, ask, popMenu, toast, copyText, saveBlob, linkify, debounce } from './dom.js';
-import { renderHome, renderBoard, renderCalendar } from './views.js';
-import { avatar, prioChip, dueBadge, progressBit, statusPill } from './parts.js';
+import { renderHome, renderBoard, renderCalendar, STATUS_COLOR } from './views.js';
+import { avatar, prioChip, dueBadge, progressBit, statusPill, OWNER } from './parts.js';
 import * as fix from './correct.js';
 import * as remind from './reminders.js';
 
@@ -29,9 +29,11 @@ const ui = {
   lastAccount: typeof saved.lastAccount === 'string' ? saved.lastAccount : '',
   cal: { mode: saved.calMode === 'week' ? 'week' : 'month', cursor: M.today(), sel: M.today(), nd: false },
   boardCol: null, navBack: null,
+  groupBy: ['account', 'status', 'priority', 'due'].includes(saved.groupBy) ? saved.groupBy : 'account',
+  fold: saved.fold && typeof saved.fold === 'object' ? saved.fold : {},
   q: '', open: null, arch: null, older: null, flash: null,
 };
-function saveUi() { try { localStorage.setItem(UI_KEY, JSON.stringify({ nav: ui.nav, view: ui.view, account: ui.account, lastAccount: ui.lastAccount, calMode: ui.cal.mode })); } catch (e) { /* private mode */ } }
+function saveUi() { try { localStorage.setItem(UI_KEY, JSON.stringify({ nav: ui.nav, view: ui.view, account: ui.account, lastAccount: ui.lastAccount, calMode: ui.cal.mode, groupBy: ui.groupBy, fold: ui.fold })); } catch (e) { /* private mode */ } }
 
 const drafts = new Map();   // an update you started typing, kept per task while the page is open
 let D = null;               // the task page that is open: its fields and state
@@ -59,7 +61,8 @@ function people() {
 function renderHeader() {
   const d = new Date();
   $('view-title').textContent = ui.q.trim() ? 'Search' : (NAVS.find((n) => n[0] === ui.nav) || NAVS[0])[3];
-  $('today-line').textContent = `${DAY_NAMES[d.getDay()]} ${d.getDate()} ${MONTH_NAMES[d.getMonth()]}`;
+  $('today-line').replaceChildren(h('span', { class: 'd-long' }, `${DAY_NAMES[d.getDay()]} ${d.getDate()} ${MONTH_NAMES[d.getMonth()]}`),
+    h('span', { class: 'd-short' }, `${DAY_NAMES[d.getDay()].slice(0, 3)} ${d.getDate()} ${MONTH_NAMES[d.getMonth()].slice(0, 3)}`));
   const labels = {
     local: ['This device only', 'is-local'], syncing: [S.lastSync ? 'Synced' : 'Loading', S.lastSync ? 'is-ok' : 'is-busy'], idle: ['Synced', 'is-ok'],
     saving: ['Saving', 'is-busy'], offline: ['Offline', 'is-warn'], auth: ['Sign in again', 'is-bad'], error: ['Sync problem', 'is-bad'],
@@ -69,6 +72,11 @@ function renderHeader() {
   btn.className = `sync ${cls}`;
   btn.querySelector('.sync-text').textContent = text;
   btn.setAttribute('aria-label', `Sync status: ${text}`);
+  const f = $('bar-filter');
+  const acc = ui.account === '__none' ? { name: 'No account', color: '#BEC4C9' } : ui.account ? accountById(ui.account) : null;
+  f.hidden = !acc || !!ui.q.trim();
+  if (acc) f.replaceChildren(h('i', { class: 'sw', style: { background: acc.color } }), h('span', { dir: 'auto' }, acc.name),
+    h('button', { type: 'button', class: 'bar-filter-x', 'aria-label': 'Show all accounts', onclick: () => { ui.account = ''; saveUi(); renderAll(); } }, icon('close', 14)));
 }
 
 function renderBanner() {
@@ -152,7 +160,9 @@ function setQuery(text) {
 function renderNav() {
   const btn = ([key, label, ic]) => h('button', { type: 'button', class: `nav-b${ui.nav === key ? ' is-on' : ''}`, 'aria-current': ui.nav === key ? 'page' : null, dataset: { nav: key }, onclick: () => go(key) }, h('i', { class: 'nav-ic' }, icon(ic, 22)), h('span', {}, label));
   $('side-nav').replaceChildren(...NAVS.map(btn));
-  $('tabbar').replaceChildren(...NAVS.map(btn));
+  const tabs = NAVS.map(btn);
+  tabs.splice(2, 0, $('fab'));
+  $('tabbar').replaceChildren(...tabs);
   for (const [key] of NAVS) $(`view-${key}`).hidden = ui.nav !== key;
 }
 
@@ -232,9 +242,28 @@ function sections() {
   }
   if (ui.view === 'all') {
     const open = tasks.filter((t) => t.status !== 'done');
-    const secs = accounts().map((a) => ({ key: `a-${a.id}`, title: a.name, color: a.color, items: open.filter((t) => t.account === a.id).sort(M.cmpOpen) }));
-    secs.push({ key: 'a-none', title: 'No account', color: '#BEC4C9', items: open.filter((t) => !knownAccount(t)).sort(M.cmpOpen) });
-    return { secs, empty: ['No open tasks.', 'Type in the box above and press Add.'], showAccount: false };
+    let secs;
+    if (ui.groupBy === 'status') {
+      secs = [['doing', 'In progress'], ['waiting', 'Waiting'], ['todo', 'To do']].map(([k, title]) => ({ key: `s-${k}`, title, color: STATUS_COLOR[k], items: open.filter((t) => t.status === k).sort(M.cmpOpen) }));
+    } else if (ui.groupBy === 'priority') {
+      secs = [[1, 'High priority', '#CC0000'], [0, 'Medium priority', '#43494E'], [-1, 'Low priority', '#A8AFB5']].map(([p, title, color]) => ({ key: `p-${p}`, title, color, items: open.filter((t) => M.prioOf(t) === p).sort(M.cmpOpen) }));
+    } else if (ui.groupBy === 'due') {
+      const tom = M.addDays(t0, 1), wk = M.addDays(t0, 7);
+      const byDue = (a, b) => ((a.due || '') < (b.due || '') ? -1 : (a.due || '') > (b.due || '') ? 1 : M.cmpOpen(a, b));
+      secs = [
+        { key: 'd-late', title: 'Overdue', late: true, items: open.filter((t) => t.due && t.due < t0) },
+        { key: 'd-today', title: 'Today', items: open.filter((t) => t.due === t0) },
+        { key: 'd-tom', title: 'Tomorrow', items: open.filter((t) => t.due === tom) },
+        { key: 'd-week', title: 'Next 7 days', items: open.filter((t) => t.due > tom && t.due <= wk) },
+        { key: 'd-later', title: 'Later', items: open.filter((t) => t.due > wk) },
+        { key: 'd-none', title: 'No due date', items: open.filter((t) => !t.due) },
+      ];
+      for (const sec of secs) sec.items.sort(byDue);
+    } else {
+      secs = accounts().map((a) => ({ key: `a-${a.id}`, title: a.name, color: a.color, items: open.filter((t) => t.account === a.id).sort(M.cmpOpen) }));
+      secs.push({ key: 'a-none', title: 'No account', color: '#BEC4C9', items: open.filter((t) => !knownAccount(t)).sort(M.cmpOpen) });
+    }
+    return { secs, empty: ['No open tasks.', 'Type in the box above and press Add.'], showAccount: ui.groupBy !== 'account', grouping: true };
   }
   if (ui.view === 'waiting') {
     const waiting = tasks.filter((t) => t.status === 'waiting');
@@ -264,16 +293,29 @@ function sections() {
   };
 }
 
+const GROUPS = [['account', 'Account'], ['status', 'Status'], ['priority', 'Priority'], ['due', 'Due']];
+
 function renderList() {
-  const { secs, empty, showAccount, since, doneDates, offerAll } = sections();
+  const { secs, empty, showAccount, since, doneDates, offerAll, grouping } = sections();
   const kids = [];
   const shown = secs.filter((s) => s.items.length);
+  const searching = !!ui.q.trim();
+  if (grouping && !searching) {
+    kids.push(h('div', { class: 'list-tools' }, h('span', { class: 'lt-l' }, icon('grid', 16), h('span', {}, 'Group by')),
+      h('div', { class: 'seg2 grp', role: 'group', 'aria-label': 'Group by' }, GROUPS.map(([k, label]) =>
+        h('button', { type: 'button', class: `seg2-b${ui.groupBy === k ? ' is-on' : ''}`, 'aria-pressed': ui.groupBy === k ? 'true' : 'false', dataset: { group: k },
+          onclick: () => { if (ui.groupBy === k) return; ui.groupBy = k; saveUi(); renderList(); } }, label)))));
+  }
   // On a wide screen the list reads as a table. The head names its columns.
   if (shown.length) kids.push(h('div', { class: 'thead', 'aria-hidden': 'true' }, ['Task', 'Status', 'Priority', 'Assigned to', 'Due', 'Progress'].map((x) => h('span', {}, x))));
   for (const s of shown) {
-    kids.push(h('h2', { class: `sec-h${s.late ? ' is-late' : ''}`, dataset: { sec: s.key } },
-      s.color ? h('i', { class: 'sw', style: { background: s.color } }) : null, h('span', { dir: 'auto' }, s.title), h('small', {}, String(s.items.length))));
-    for (const t of s.items) kids.push(row(t, { showAccount, since, doneDates }));
+    const key = `${ui.view}:${s.key}`;
+    const folded = !searching && !!ui.fold[key];
+    const label = [s.color ? h('i', { class: 'sw', style: { background: s.color } }) : null, h('span', { dir: 'auto' }, s.title), h('small', {}, String(s.items.length))];
+    kids.push(h('h2', { class: `sec-h${s.late ? ' is-late' : ''}${folded ? ' is-folded' : ''}`, dataset: { sec: s.key } },
+      searching ? label : h('button', { type: 'button', class: 'sec-fold', 'aria-expanded': folded ? 'false' : 'true', title: folded ? 'Show these tasks' : 'Hide these tasks',
+        onclick: () => { if (ui.fold[key]) delete ui.fold[key]; else ui.fold[key] = true; saveUi(); renderList(); } }, icon('down', 14), label)));
+    if (!folded) for (const t of s.items) kids.push(row(t, { showAccount, since, doneDates }));
   }
   if (!shown.length) kids.push(h('div', { class: 'empty' }, h('p', { class: 'empty-t' }, empty[0]), h('p', {}, empty[1]),
     offerAll ? h('button', { type: 'button', class: 'btn', onclick: () => setView('all') }, `Show all ${offerAll} open ${offerAll === 1 ? 'task' : 'tasks'}`) : null));
@@ -316,7 +358,7 @@ function row(t, { showAccount, since, doneDates }) {
         tags.length ? h('span', { class: 'row-tags' }, tags) : null,
         h('span', { class: 'c-status' }, statusPill(t)),
         h('span', { class: 'c-prio' }, done ? null : prioChip(t, { all: true })),
-        h('span', { class: 'c-who' }, who ? [avatar(who), h('span', { class: 'who-n', dir: 'auto' }, who)] : h('span', { class: 'who-n is-me' }, 'Me')),
+        h('span', { class: 'c-who' }, who ? [avatar(who), h('span', { class: 'who-n', dir: 'auto' }, who)] : [avatar('Me'), h('span', { class: 'who-n is-me' }, 'Me')]),
         h('span', { class: 'c-due' }, dueBadge(t)),
         h('span', { class: 'c-pg' }, progressBit(t))),
       snippet ? h('span', { class: 'row-last', dir: 'auto' }, h('time', {}, M.ago(last.at)), snippet) : null));
@@ -757,12 +799,19 @@ function buildDetail(t) {
     h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Back to the list', onclick: () => closeLayer() }, icon(wide() ? 'close' : 'back', 22)),
     h('span', { class: 'detail-top-t' }),
     h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Task options', onclick: (e) => taskMenu(e.currentTarget) }, icon('more', 22)));
+  const meta = h('p', { class: 'd-meta' });
+  const prop = (ic, label, control, forId, extra, cls = '') => h('div', { class: `prop${cls}` },
+    h(forId ? 'label' : 'span', { class: 'prop-l', for: forId || null }, icon(ic, 16), h('span', {}, label)),
+    h('div', { class: 'prop-v' }, control, extra || null));
   const body = h('div', { class: 'detail-scroll' },
-    h('div', { class: 'd-title-row' }, title, fixTitle), seg,
-    h('div', { class: 'field field-prio' }, h('span', { class: 'lbl' }, 'Priority'), pseg.seg),
-    h('div', { class: 'fields' }, field('Account', account, 'f-account'), field('Assigned to', assignee, 'f-assignee'), field('Due', due, 'f-due'), field('Repeat', repeat, 'f-repeat')),
-    quickRow,
-    h('div', { class: 'field field-who' }, h('label', { for: 'f-who' }, 'Waiting on'), who),
+    h('div', { class: 'd-title-row' }, title, fixTitle), meta, seg,
+    h('div', { class: 'props' },
+      prop('flag', 'Priority', pseg.seg, null, null, ' is-stack'),
+      prop('list', 'Account', account, 'f-account'),
+      prop('user', 'Assigned to', assignee, 'f-assignee'),
+      prop('calendar', 'Due', due, 'f-due', quickRow),
+      prop('repeat', 'Repeat', repeat, 'f-repeat'),
+      prop('clock', 'Waiting on', who, 'f-who')),
     h('section', { class: 'prog' }, h('div', { class: 'sec-t' }, h('h2', {}, 'Progress'), progText), h('div', { class: 'prog-bar' }, progBar), range, progNote),
     h('section', { class: 'subsec' }, h('div', { class: 'sec-t' }, h('h2', {}, 'Subtasks'), subsCount, fixSubs), subsEl, subForm),
     h('div', { class: 'field field-notes' }, h('div', { class: 'field-top' }, h('label', { for: 'f-notes' }, 'Notes'), fixNotes), notes),
@@ -776,7 +825,7 @@ function buildDetail(t) {
   col.ondragleave = () => col.classList.remove('is-drop');
   col.ondrop = (e) => { col.classList.remove('is-drop'); if (e.dataTransfer && e.dataTransfer.files.length) { e.preventDefault(); addPending(e.dataTransfer.files); } };
 
-  D = { id, readOnly: false, crumb: top.querySelector('.detail-top-t'), title, seg, account, due, who, repeat, pseg, assignee, progBar, progText, progNote, range, subsEl, subsCount, saveAssignee, quickRow, notes, comp, pendEl, postBtn, attachBtn, timeline, count, pending: [], posting: false, editing: null, saveTitle, saveNotes, saveWho };
+  D = { id, readOnly: false, crumb: top.querySelector('.detail-top-t'), meta, title, seg, account, due, who, repeat, pseg, assignee, progBar, progText, progNote, range, subsEl, subsCount, saveAssignee, quickRow, notes, comp, pendEl, postBtn, attachBtn, timeline, count, pending: [], posting: false, editing: null, saveTitle, saveNotes, saveWho };
   comp.value = drafts.get(id) || '';
   refreshDetail(true);
   body.scrollTop = 0;
@@ -809,6 +858,9 @@ function refreshDetail(first) {
     D.account.value = knownAccount(t);
   }
   for (const b of D.seg.children) { const on = b.dataset.status === t.status; b.classList.toggle('is-on', on); b.setAttribute('aria-checked', on ? 'true' : 'false'); }
+  const made = t.createdAt ? `Created ${M.fmtDate(M.ymd(new Date(t.createdAt)), { weekdayName: false })}` : '';
+  const ago = M.ago(M.activity(t));
+  D.meta.textContent = [made, `Last change ${ago === 'now' ? 'just now' : `${ago} ago`}`].filter(Boolean).join('  ·  ');
   const acc = accountById(t.account);
   D.crumb.replaceChildren(h('i', { class: 'sw', style: { background: acc ? acc.color : '#BEC4C9' } }), h('span', { dir: 'auto' }, acc ? acc.name : 'No account'));
   D.pseg.set(M.prioOf(t));
@@ -900,14 +952,18 @@ function renderTimeline(t) {
   D.timeline.replaceChildren(...ups.map((u) => entry(t, u, false)));
 }
 
+// One entry in a task's history: a note with its files, or a change of status.
+// They hang on one thread, newest first, the way the big task apps show activity.
 function entry(t, u, readOnly) {
-  if (u.kind === 'status') return h('div', { class: 'tl tl-status' }, ring(u.text, 14), h('span', {}, M.statusLine(u)), h('time', {}, M.fmtStamp(u.at)));
+  if (u.kind === 'status') return h('div', { class: 'tl tl-status' }, h('span', { class: 'tl-ic' }, ring(u.text, 16)), h('span', {}, M.statusLine(u)), h('time', {}, M.fmtStamp(u.at)));
   const files = u.files || [];
   return h('article', { class: 'tl', dataset: { update: u.id } },
-    h('div', { class: 'tl-head' }, h('time', {}, M.fmtStamp(u.at), u.edited ? ' (edited)' : ''),
-      readOnly ? null : h('button', { type: 'button', class: 'icon-btn is-sm', 'aria-label': 'Update options', onclick: (e) => updateMenu(e.currentTarget, t.id, u.id) }, icon('more', 18))),
-    u.text ? h('p', { class: 'tl-text', dir: 'auto' }, linkify(u.text)) : null,
-    files.length ? h('div', { class: 'files' }, files.map((f) => fileChip(f))) : null);
+    h('span', { class: 'tl-ic' }, avatar('Me')),
+    h('div', { class: 'tl-body' },
+      h('div', { class: 'tl-head' }, h('span', { class: 'tl-who' }, h('b', {}, OWNER), h('time', {}, M.fmtStamp(u.at), u.edited ? ' (edited)' : '')),
+        readOnly ? null : h('button', { type: 'button', class: 'icon-btn is-sm', 'aria-label': 'Update options', onclick: (e) => updateMenu(e.currentTarget, t.id, u.id) }, icon('more', 18))),
+      u.text ? h('p', { class: 'tl-text', dir: 'auto' }, linkify(u.text)) : null,
+      files.length ? h('div', { class: 'files' }, files.map((f) => fileChip(f))) : null));
 }
 
 function fileKind(f) {
@@ -1103,7 +1159,7 @@ function openMenu() {
     store.connected() ? item('phone', 'Connect another device', 'Show a code or link for your phone or laptop', openDeviceSheet) : null,
     item('sync', store.connected() ? 'Sync and connection' : 'Connect GitHub', store.connected() ? S.cfg.repo : 'Sync between devices and attach files', store.connected() ? openSyncSheet : () => openSetup()),
     item('note', 'How it works', 'A one-minute guide', openHelp),
-    h('p', { class: 'menu-ver' }, 'My Tasks 3.1', h('br'), 'Created by ', h('b', {}, 'Ahmed Alwan')));
+    h('p', { class: 'menu-ver' }, 'My Tasks 4.0', h('br'), 'Created by ', h('b', {}, 'Ahmed Alwan')));
   openSheet({ title: 'Menu', body });
 }
 
@@ -1287,7 +1343,7 @@ function openHelp() {
       li('Dashboard.', 'Shows what is late and what is due today, with charts of your open tasks by status, account and person. Tap a number or a bar to see those tasks.'),
       li('Board.', 'Four columns: To do, In progress, Waiting, Done. Use the three dots on a card to move it. On a computer you can also drag the card.'),
       li('Calendar.', 'Month or week. Tap a day to see what is due and to add a task for it. On a computer, drag a task to another day to change its date.'),
-      li('List.', 'Today, All, Waiting and Done. Type in the box at the top for a quick task.'),
+      li('List.', 'Today, All, Waiting and Done. Type in the box at the top for a quick task. In All, group the tasks by account, status, priority or due date, and tap a group heading to fold it away.'),
       li('Task page.', 'Tap a task to open it. Add subtasks and tick them, and the progress bar fills by itself. Write updates and attach emails, Word files, PDFs or photos up to 25 MB each.'),
       li('Finish.', 'Tap the circle. A repeating task then adds its next copy, and asks first if you tick a copy before its date.'),
       li('Correct.', 'Press Correct beside a title, the notes, the subtasks or an update to fix spelling and grammar. Every change is marked, and a tap on one keeps your own words.'),
@@ -1296,7 +1352,7 @@ function openHelp() {
       li('Sync.', 'Changes save to your private GitHub repo and show on your other devices within about 15 seconds. Without a connection they wait on the device and go up later.'),
       li('Older tasks.', 'Tasks finished more than 30 days ago move to List, Done, Show older finished tasks.'),
       li('Home Screen.', 'On the phone, use the browser menu to add this page to the Home Screen. It then opens like an app.')),
-    h('p', { class: 'help-by' }, 'My Tasks 3.1, created by ', h('b', {}, 'Ahmed Alwan'), '.')) });
+    h('p', { class: 'help-by' }, 'My Tasks 4.0, created by ', h('b', {}, 'Ahmed Alwan'), '.')) });
 }
 
 /* ---------- the app's mark ---------- */
@@ -1326,6 +1382,7 @@ function wire() {
   $('fab').addEventListener('click', () => openNewTask({}));
   $('side-new').addEventListener('click', () => openNewTask({}));
   $('menu-btn').addEventListener('click', openMenu);
+  $('me-card').addEventListener('click', openMenu);
   $('sync-btn').addEventListener('click', () => (store.connected() ? openSyncSheet() : openSetup()));
   $('file-input').addEventListener('change', (e) => { addPending(e.target.files); e.target.value = ''; });
   document.addEventListener('keydown', (e) => {

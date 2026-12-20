@@ -26,7 +26,7 @@
     <button type="button" class="btn btn-red side-new" id="side-new"><svg class="ic" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14"/><path d="M5 12h14"/></svg>New task</button>
     <nav class="side-nav" id="side-nav" aria-label="Screens"></nav>
     <div class="side-sec"><p class="side-h">Accounts</p><nav class="side-accts" id="side-accts" aria-label="Filter by account"></nav></div>
-    <div class="side-foot"><p>Created by <b>Ahmed Alwan</b></p><p class="side-ver">Version 3.1</p></div>
+    <button type="button" class="side-foot me-card" id="me-card" aria-label="Menu. My Tasks, created by Ahmed Alwan"><span class="av me-av" aria-hidden="true">AA</span><span class="me-t"><b>Ahmed Alwan</b><small>Creator · Version 4.0</small></span></button>
   </aside>
 
   <div class="main" id="main-col">
@@ -36,13 +36,15 @@
         <h1 id="view-title">My Tasks</h1>
         <p id="today-line"></p>
       </div>
+      <div class="bar-filter" id="bar-filter" hidden></div>
       <button type="button" class="sync" id="sync-btn"><i class="sync-dot"></i><span class="sync-text">Loading</span></button>
       <button type="button" class="icon-btn search-btn" id="search-btn" aria-label="Search">
         <svg class="ic" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 4a7 7 0 1 0 0 14a7 7 0 0 0 0-14z"/><path d="M16.2 16.2L21 21"/></svg>
         <span class="search-ph">Search tasks</span>
       </button>
-      <button type="button" class="icon-btn" id="menu-btn" aria-label="Menu">
-        <svg class="ic" viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6.5h16"/><path d="M4 12h16"/><path d="M4 17.5h16"/></svg>
+      <button type="button" class="icon-btn menu-btn" id="menu-btn" aria-label="Menu">
+        <svg class="ic menu-ic" viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6.5h16"/><path d="M4 12h16"/><path d="M4 17.5h16"/></svg>
+        <span class="av me-av" aria-hidden="true">AA</span>
       </button>
     </header>
     <div class="search" id="search-row" hidden>
