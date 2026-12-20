@@ -945,3 +945,91 @@ button.colc:hover { background: var(--canvas); }
 .pring-tick { stroke: var(--green); stroke-width: 3; stroke-linecap: round; stroke-linejoin: round; }
 /* On a phone the ring and the health check share one line; the open count is on the Due today card. */
 @media (max-width: 719px) { .hero-side { width: 100%; justify-content: space-between; } .hero-open { display: none; } }
+
+/* ---------- 4.2: the timeline (a Gantt chart of open tasks, by account) ---------- */
+
+.prop-note { margin: 2px 0 4px 10px; font-size: 12.5px; font-weight: 600; color: var(--red); }
+.prop-note[hidden] { display: none; }
+@media (max-width: 380px) { .seg2-b { padding: 0 11px; } }
+
+.gt-wrap { display: grid; gap: 10px; }
+.gt { position: relative; overflow: auto; max-height: calc(100vh - 176px); background: var(--paper); border-radius: var(--r-lg); box-shadow: var(--sh-1); overscroll-behavior-x: contain; }
+.gt:focus-visible { outline: 2px solid var(--slate); outline-offset: 2px; }
+@media (max-width: 719px) { .gt { max-height: calc(100dvh - 300px); min-height: 320px; } }
+.gt-in { position: relative; width: calc(var(--nw) + var(--w)); }
+.gt-head { position: sticky; top: 0; z-index: 4; display: flex; width: calc(var(--nw) + var(--w)); background: var(--paper); border-bottom: 1px solid var(--line); }
+.gt-corner { position: sticky; left: 0; z-index: 5; flex: none; width: var(--nw); display: flex; align-items: flex-end; padding: 0 12px 10px 16px; background: var(--paper); border-right: 1px solid var(--line); font-size: 12px; font-weight: 600; color: var(--dim); }
+.gt-scale { position: relative; flex: none; width: var(--w); height: 58px; }
+.gt-months { position: absolute; top: 0; left: 0; display: flex; height: 26px; }
+.gt-month { flex: none; height: 26px; border-left: 1px solid var(--line); }
+.gt-month:first-child { border-left: 0; }
+.gt-month b { position: sticky; left: calc(var(--nw) + 2px); display: inline-block; padding: 8px 8px 0; font-size: 12px; font-weight: 700; line-height: 16px; color: var(--slate); white-space: nowrap; }
+.gt-day { position: absolute; top: 28px; width: var(--dw); height: 30px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 1px; font-variant-numeric: tabular-nums; }
+.gt-day b { display: grid; place-items: center; width: 20px; height: 17px; border-radius: 9px; font-size: 11.5px; font-weight: 600; color: var(--slate); }
+.gt-day small { font-size: 9.5px; font-weight: 600; color: var(--pale); }
+.gt-day.is-weekend { background: var(--canvas); }
+.gt-day.is-weekend b { color: var(--mid); }
+.gt-day.is-today b { background: var(--red); color: #FFFFFF; }
+.gt-day.is-today small { color: var(--red); }
+.gt-body { position: relative; }
+.gt-bg { position: absolute; top: 0; bottom: 0; left: var(--nw); width: var(--w); pointer-events: none; }
+.gt-we { position: absolute; top: 0; bottom: 0; width: var(--dw); background: var(--canvas); }
+.gt-now { position: absolute; top: 0; bottom: 0; z-index: 1; width: 2px; margin-left: -1px; background: var(--red); }
+.gt-row, .gt-grp { position: relative; display: flex; width: calc(var(--nw) + var(--w)); border-bottom: 1px solid var(--hair); }
+.gt-row { height: 46px; }
+.gt-grp { height: 36px; background: rgba(236, 239, 240, .55); }
+.gt-name { position: sticky; left: 0; z-index: 2; flex: none; width: var(--nw); min-width: 0; display: flex; align-items: center; gap: 9px; padding: 0 10px 0 14px; background: var(--paper); border-right: 1px solid var(--line); font-size: 13.5px; font-weight: 600; color: var(--ink); text-align: left; }
+.gt-name > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.gt-name .ring { flex: none; }
+button.gt-name:hover > span { color: var(--slate); text-decoration: underline; text-decoration-color: var(--soft); text-underline-offset: 3px; }
+.gt-row.is-open .gt-name { background: var(--canvas); box-shadow: inset 3px 0 0 var(--red); }
+.gt-gname { background: var(--canvas); font-size: 12.5px; font-weight: 700; color: var(--slate); }
+.gt-gname .sw { width: 10px; height: 10px; border-radius: 3px; background: var(--acc); }
+.gt-gname small { margin-left: auto; padding: 0 7px; min-width: 22px; height: 20px; display: inline-grid; place-items: center; border-radius: 10px; background: var(--paper); box-shadow: inset 0 0 0 1px var(--hair); font-size: 11.5px; color: var(--slate); }
+.gt-track { position: relative; flex: none; width: var(--w); }
+
+/* A bar runs from the start to the due date; its darker part is the progress. */
+.gt-bar { --bl: var(--line); --bf: var(--mid); position: absolute; top: 11px; height: 24px; min-width: 10px; display: flex; align-items: center; overflow: hidden; border-radius: 6px; background: var(--bl); box-shadow: inset 0 0 0 1px rgba(42, 47, 48, .1); cursor: pointer; touch-action: pan-x pan-y; }
+.gt-bar i { position: absolute; top: 0; bottom: 0; left: 0; width: var(--pg); background: var(--bf); }
+.gt-bar.s-doing { --bl: var(--navy-l); --bf: var(--navy); }
+.gt-bar.s-waiting { --bl: var(--yellow-l); --bf: var(--amber); }
+.gt-bar.is-late { box-shadow: inset 0 0 0 2px var(--red); }
+.gt-bar.is-odd { outline: 2px dashed var(--amber); outline-offset: 1px; }
+.gt-bar.is-drag { z-index: 3; box-shadow: var(--sh-2); cursor: grabbing; }
+@media (hover: hover) and (pointer: fine) {
+  .gt-bar:hover { box-shadow: inset 0 0 0 1px rgba(42, 47, 48, .25), var(--sh-1); }
+  .gt-bar.is-late:hover { box-shadow: inset 0 0 0 2px var(--red), var(--sh-1); }
+  .gt-bar::before, .gt-bar::after { content: ""; position: absolute; top: 0; bottom: 0; z-index: 1; width: 9px; cursor: ew-resize; }
+  .gt-bar::before { left: 0; }
+  .gt-bar::after { right: 0; }
+  .gt-bar.is-odd::before, .gt-bar.is-odd::after { display: none; }
+}
+/* A task with only one date is a diamond on that day. */
+.gt-pin { position: absolute; top: 15px; width: 16px; height: 16px; border-radius: 3px; background: var(--mid); transform: rotate(45deg); cursor: pointer; }
+.gt-pin.s-doing { background: var(--navy); }
+.gt-pin.s-waiting { background: var(--amber); }
+.gt-pin.is-late { background: var(--red); }
+.gt-pin.is-drag { z-index: 3; box-shadow: var(--sh-2); }
+.gt-bar:focus-visible, .gt-pin:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
+.gt-tag { position: absolute; top: 0; z-index: 2; height: 46px; display: flex; align-items: center; gap: 4px; padding-left: 4px; font-size: 12px; color: var(--dim); white-space: nowrap; pointer-events: none; }
+.gt-tag > span:not(.av), .gt-tag > b { padding: 1px 3px; border-radius: 4px; background: var(--paper); }
+.gt-tag .av { width: 22px; height: 22px; font-size: 9px; }
+.gt-tag b { font-weight: 700; color: var(--slate); }
+.gt-tip { position: absolute; top: -2px; z-index: 4; padding: 3px 8px; border-radius: 6px; background: var(--ink); color: #FFFFFF; font-size: 12px; font-weight: 600; white-space: nowrap; pointer-events: none; transform: translateY(-50%); }
+.gt-note { font-size: 13px; color: var(--dim); padding: 0 4px; }
+/* Phone: the name above the bar, kept at the left edge while the days scroll. */
+.gt.is-compact .gt-corner { display: none; }
+.gt.is-compact .gt-row, .gt.is-compact .gt-grp { display: block; }
+.gt.is-compact .gt-row { height: 64px; }
+.gt.is-compact .gt-grp { height: 34px; }
+.gt.is-compact .gt-name { width: max-content; max-width: calc(100vw - 56px); height: 26px; margin-top: 5px; padding: 0 10px 0 12px; gap: 7px; background: var(--paper); border-right: 0; border-radius: 0 13px 13px 0; font-size: 13px; }
+.gt.is-compact .gt-name .ring { width: 16px; height: 16px; }
+.gt.is-compact .gt-gname { height: 24px; margin-top: 5px; background: var(--canvas); }
+.gt.is-compact .gt-gname small { margin-left: 4px; }
+.gt.is-compact .gt-row.is-open .gt-name { background: var(--canvas); box-shadow: none; }
+.gt.is-compact .gt-row.is-open { background: var(--canvas); }
+.gt.is-compact .gt-track { height: 38px; }
+.gt.is-compact .gt-bar { top: 8px; height: 22px; }
+.gt.is-compact .gt-pin { top: 11px; width: 15px; height: 15px; }
+.gt.is-compact .gt-tag { height: 38px; }
+.gt.is-empty { overflow: visible; }

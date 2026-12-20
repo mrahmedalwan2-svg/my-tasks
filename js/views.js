@@ -292,12 +292,14 @@ export function renderCalendar(root, ctx) {
     ctx.redraw();
   };
   const unit = cal.mode === 'month' ? 'month' : 'week';
-  const bar = h('div', { class: 'cal-bar' },
-    h('button', { type: 'button', class: 'icon-btn', 'aria-label': `Previous ${unit}`, onclick: () => step(-1) }, icon('left', 22)),
-    h('h2', { class: 'cal-title' }, title),
-    h('button', { type: 'button', class: 'icon-btn', 'aria-label': `Next ${unit}`, onclick: () => step(1) }, icon('right', 22)),
-    h('button', { type: 'button', class: 'btn btn-sm', onclick: () => { cal.cursor = t0; cal.sel = t0; ctx.redraw(); } }, 'Today'),
-    h('div', { class: 'seg2', role: 'group', 'aria-label': 'Calendar view' }, [['month', 'Month'], ['week', 'Week']].map(([m, label]) =>
+  const tl = cal.mode === 'timeline';
+  let chart = null;
+  const bar = h('div', { class: `cal-bar${tl ? ' is-tl' : ''}` },
+    tl ? null : h('button', { type: 'button', class: 'icon-btn', 'aria-label': `Previous ${unit}`, onclick: () => step(-1) }, icon('left', 22)),
+    h('h2', { class: 'cal-title' }, tl ? 'Timeline' : title),
+    tl ? null : h('button', { type: 'button', class: 'icon-btn', 'aria-label': `Next ${unit}`, onclick: () => step(1) }, icon('right', 22)),
+    h('button', { type: 'button', class: 'btn btn-sm', onclick: () => { if (tl) { if (chart) chart.toToday(true); return; } cal.cursor = t0; cal.sel = t0; ctx.redraw(); } }, 'Today'),
+    h('div', { class: 'seg2', role: 'group', 'aria-label': 'Calendar view' }, [['month', 'Month'], ['week', 'Week'], ['timeline', 'Timeline']].map(([m, label]) =>
       h('button', { type: 'button', class: `seg2-b${cal.mode === m ? ' is-on' : ''}`, 'aria-pressed': cal.mode === m ? 'true' : 'false', dataset: { mode: m },
         onclick: () => { if (cal.mode === m) return; cal.mode = m; cal.cursor = cal.sel; ctx.saveUi(); ctx.redraw(); } }, label))));
 
@@ -316,7 +318,10 @@ export function renderCalendar(root, ctx) {
   };
 
   let body;
-  if (cal.mode === 'month') {
+  if (tl) {
+    chart = gantt(ctx, scope, t0);
+    body = chart.el;
+  } else if (cal.mode === 'month') {
     const grid = M.monthGrid(cal.cursor);
     const pick = (d) => { cal.sel = d; if (d < grid.first || d > grid.last) cal.cursor = d; ctx.redraw(); };
     const month = h('div', { class: 'cal-grid' },
@@ -367,4 +372,150 @@ export function renderCalendar(root, ctx) {
     nd.addEventListener('toggle', () => { cal.nd = nd.open; });
   }
   root.replaceChildren(bar, body, ...(nd ? [nd] : []));
+  if (chart) chart.place();
+}
+
+/* ---------- the timeline: open tasks as bars from start to due, by account ---------- */
+
+const MON3 = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+const short = (d, t0) => { if (d === t0) return 'Today'; const x = M.parseYmd(d); return `${x.getDate()} ${MON3[x.getMonth()]}`; };
+
+function gantt(ctx, scope, t0) {
+  const cal = ctx.ui.cal;
+  const open = scope.filter((t) => t.status !== 'done');
+  const dated = open.filter((t) => M.spanOf(t));
+  const R = M.timelineRange(dated, t0);
+  const phone = window.matchMedia('(max-width: 719px)').matches;
+  // On a phone there is no room for a name column: each task's name sits above its bar and
+  // stays at the left edge while the days scroll.
+  const DW = phone ? 30 : 34, NW = phone ? 0 : 288, W = R.days * DW;
+  const x = (d) => M.dayDiff(d, R.from) * DW;
+  const clamp = (d) => (d < R.from ? R.from : d > R.to ? R.to : d);
+  const spanText = (sp) => (sp.from === sp.to ? short(sp.from, t0) : `${short(sp.from, t0)} to ${short(sp.to, t0)}`);
+  const days = Array.from({ length: R.days }, (_, i) => M.addDays(R.from, i));
+
+  // The scale: month names over day numbers. Weekends shaded, today marked.
+  // Each month name stays in sight, just right of the task names, while its days are on screen.
+  const months = [];
+  for (const d of days) { if (d === R.from || M.parseYmd(d).getDate() === 1) months.push({ from: d, n: 0 }); months[months.length - 1].n++; }
+  const scale = h('div', { class: 'gt-scale' },
+    h('div', { class: 'gt-months' }, months.map((m) => { const x0 = M.parseYmd(m.from); return h('span', { class: 'gt-month', style: { width: `${m.n * DW}px` } }, h('b', {}, `${MONTH_NAMES[x0.getMonth()]} ${x0.getFullYear()}`)); })),
+    days.map((d) => h('span', { class: `gt-day${M.isWorkday(d) ? '' : ' is-weekend'}${d === t0 ? ' is-today' : ''}`, style: { left: `${x(d)}px` } },
+      h('b', {}, String(M.parseYmd(d).getDate())), h('small', {}, DOW[M.weekday(d)].slice(0, 1)))));
+  const head = h('div', { class: 'gt-head' }, h('div', { class: 'gt-corner' }, 'Task'), scale);
+  const bg = h('div', { class: 'gt-bg', 'aria-hidden': 'true' },
+    days.filter((d) => !M.isWorkday(d)).map((d) => h('i', { class: 'gt-we', style: { left: `${x(d)}px` } })),
+    t0 >= R.from && t0 <= R.to ? h('i', { class: 'gt-now', style: { left: `${x(t0) + DW / 2}px` } }) : null);
+
+  // One row per task, grouped by account in the order of the accounts list.
+  const groups = new Map();
+  for (const a of ctx.accounts()) groups.set(a.id, []);
+  groups.set('', []);
+  for (const t of dated) { const k = ctx.knownAccount(t); (groups.get(k) || groups.get('')).push(t); }
+  const rows = [];
+  for (const [key, list] of groups) {
+    if (!list.length) continue;
+    list.sort((a, b) => (M.spanOf(a).from < M.spanOf(b).from ? -1 : M.spanOf(a).from > M.spanOf(b).from ? 1 : M.cmpOpen(a, b)));
+    const acc = ctx.accountById(key);
+    rows.push(h('div', { class: 'gt-grp', style: { '--acc': acc ? acc.color : '#BEC4C9' } },
+      h('div', { class: 'gt-name gt-gname' }, h('i', { class: 'sw' }), h('span', { dir: 'auto' }, acc ? acc.name : 'No account'), h('small', {}, String(list.length))),
+      h('div', { class: 'gt-track' })));
+    for (const t of list) rows.push(ganttRow(t));
+  }
+
+  function ganttRow(t) {
+    const sp = M.spanOf(t);
+    const late = !!(t.due && t.due < t0);
+    const from = clamp(sp.from), to = clamp(sp.to);
+    const pct = M.progressOf(t);
+    const label = `${t.title}: ${spanText(sp)}, ${M.STATUS_LABEL[t.status]}${pct ? `, ${pct}%` : ''}${late ? ', late' : ''}`;
+    const one = sp.kind !== 'bar';
+    const mark = one
+      ? h('button', { type: 'button', class: `gt-pin s-${t.status}${late ? ' is-late' : ''}`, style: { left: `${x(from) + DW / 2 - 8}px` }, 'aria-label': label, title: label, dataset: { id: t.id } })
+      : h('button', { type: 'button', class: `gt-bar s-${t.status}${late ? ' is-late' : ''}${sp.odd ? ' is-odd' : ''}`, 'aria-label': label, title: label, dataset: { id: t.id },
+        style: { left: `${x(from) + 2}px`, width: `${(M.dayDiff(to, from) + 1) * DW - 4}px`, '--pg': `${pct}%` } }, h('i', {}));
+    const who = (t.assignee || '').trim();
+    const tag = h('span', { class: 'gt-tag', style: { left: `${x(to) + DW + (one ? 0 : 2)}px` } }, who ? avatar(who) : null, h('span', {}, spanText(sp)), pct ? h('b', {}, `${pct}%`) : null);
+    if (ctx.canDrag()) dragBar(mark, t, sp, tag);
+    else mark.addEventListener('click', () => ctx.openTask(t.id));
+    return h('div', { class: `gt-row${t.id === ctx.ui.open ? ' is-open' : ''}`, dataset: { id: t.id } },
+      h('button', { type: 'button', class: 'gt-name', onclick: () => ctx.openTask(t.id) }, ring(t.status, 18), h('span', { dir: 'auto' }, t.title || 'Untitled')),
+      h('div', { class: 'gt-track' }, mark, tag));
+  }
+
+  // On a computer: drag a bar to move it, or its ends to change the start or the due date.
+  // A click without a move opens the task.
+  function dragBar(el, t, sp, tag) {
+    el.addEventListener('pointerdown', (e) => {
+      if (e.pointerType !== 'mouse' || e.button !== 0) return;
+      e.preventDefault();
+      const r = el.getBoundingClientRect();
+      const off = e.clientX - r.left;
+      const mode = sp.kind !== 'bar' || sp.odd ? 'move' : off < 9 ? 'start' : off > r.width - 9 ? 'end' : 'move';
+      const x0 = e.clientX, left0 = parseFloat(el.style.left), width0 = parseFloat(el.style.width || '0');
+      let n = 0, moved = false;
+      const tip = h('span', { class: 'gt-tip' });
+      ctx.hold(true);
+      try { el.setPointerCapture(e.pointerId); } catch (err) { /* fine */ }
+      const dates = () => {
+        const f = mode === 'end' ? sp.from : M.addDays(sp.from, n);
+        let to = mode === 'start' ? sp.to : M.addDays(sp.to, n);
+        return { from: f > to && mode === 'start' ? to : f, to: to < f && mode === 'end' ? f : to };
+      };
+      const move = (ev) => {
+        const k = Math.round((ev.clientX - x0) / DW);
+        if (!moved && Math.abs(ev.clientX - x0) < 4) return;
+        moved = true;
+        el.classList.add('is-drag');
+        if (!tip.isConnected) el.parentNode.append(tip);
+        n = k;
+        const d = dates();
+        if (mode === 'move') el.style.left = `${left0 + n * DW}px`;
+        else if (mode === 'start') { el.style.left = `${x(d.from) + 2}px`; el.style.width = `${(M.dayDiff(d.to, d.from) + 1) * DW - 4}px`; }
+        else el.style.width = `${(M.dayDiff(d.to, d.from) + 1) * DW - 4}px`;
+        tag.style.visibility = 'hidden';
+        tip.textContent = spanText(d);
+        tip.style.left = `${parseFloat(el.style.left)}px`;
+      };
+      const up = () => {
+        el.removeEventListener('pointermove', move);
+        el.removeEventListener('pointerup', up);
+        el.removeEventListener('pointercancel', up);
+        tip.remove(); el.classList.remove('is-drag'); tag.style.visibility = '';
+        ctx.hold(false);
+        if (!moved) { ctx.openTask(t.id); return; }
+        if (!n) { el.style.left = `${left0}px`; el.style.width = width0 ? `${width0}px` : ''; return; }
+        const d = dates();
+        if (sp.kind === 'due') ctx.setDates(t.id, { due: d.from });
+        else if (sp.kind === 'start') ctx.setDates(t.id, { start: d.from });
+        else if (sp.odd) ctx.setDates(t.id, { start: M.addDays(t.start, n), due: M.addDays(t.due, n) });
+        else ctx.setDates(t.id, { start: d.from, due: d.to });
+      };
+      el.addEventListener('pointermove', move);
+      el.addEventListener('pointerup', up);
+      el.addEventListener('pointercancel', up);
+    });
+    el.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); ctx.openTask(t.id); } });
+  }
+
+  const inner = h('div', { class: 'gt-in', style: { '--dw': `${DW}px`, '--nw': `${NW}px`, '--w': `${W}px` } }, head, h('div', { class: 'gt-body' }, bg, rows));
+  const box = h('div', { class: `gt${phone ? ' is-compact' : ''}`, role: 'region', 'aria-label': 'Timeline of open tasks', tabindex: '0' });
+  const undated = open.length - dated.length;
+  if (!dated.length) {
+    box.classList.add('is-empty');
+    box.append(h('div', { class: 'empty' }, h('p', { class: 'empty-t' }, 'Nothing on the timeline yet'),
+      h('p', {}, 'Give a task a start date or a due date and it shows here as a bar. Open a task and set Start and Due.')));
+  } else box.append(inner);
+  box.addEventListener('scroll', () => { cal.gx = box.scrollLeft; cal.gy = box.scrollTop; }, { passive: true });
+  const note = undated && dated.length ? h('p', { class: 'gt-note' }, `${plural(undated, 'open task has', 'open tasks have')} no dates and ${undated === 1 ? 'is' : 'are'} not shown.`) : null;
+  const toToday = (smooth) => {
+    const left = Math.max(0, x(t0) - (box.clientWidth - NW) / 4);
+    box.scrollTo({ left, behavior: smooth ? 'smooth' : 'auto' });
+  };
+  return {
+    el: h('div', { class: 'gt-wrap' }, box, note),
+    toToday,
+    // Keep the place across redraws; the first time, start a little before today.
+    place: () => { if (cal.gx === undefined) toToday(false); else { box.scrollLeft = cal.gx; box.scrollTop = cal.gy || 0; } },
+  };
 }

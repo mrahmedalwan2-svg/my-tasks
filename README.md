@@ -3,7 +3,7 @@
 Created by Ahmed Alwan.
 
 A task manager that runs in the browser on a phone and a computer, with a dashboard, a board, a calendar and a list.
-Each task has a status, a priority, an account, a person, a due date, subtasks and a dated list of updates, and you can attach files to an update: emails, Word and Excel files, PDFs, photos.
+Each task has a status, a priority, an account, a person, a start and a due date, subtasks and a dated list of updates, and you can attach files to an update: emails, Word and Excel files, PDFs, photos.
 
 The app is only these files. Your tasks are not in this repo. They are saved in a second, private repo of yours, and each device reads and writes there with a token that you create.
 
@@ -15,6 +15,7 @@ The app is only these files. Your tasks are not in this repo. They are saved in 
 - **Dashboard.** A greeting with a ring for today (finished today out of due today and late), a health check (on track, needs attention, behind), five numbers, a card for each account with how far it is and how it is doing, what needs attention, the next 7 days, tasks created and finished per week, open tasks by status, the workload of each person by status, and the latest activity. A tap on a number, card, bar or line opens those tasks.
 - **Board.** Four columns: To do, In progress, Waiting, Done. Move a card with its menu, or drag it on a computer.
 - **Calendar.** Month or week. Pick a day to see what is due and to add a task for it. On a computer, drag a task to another day to change its date.
+- **Timeline.** A Gantt chart of open tasks: a bar from each task's start date to its due date, grouped by account, with weekends shaded and today marked in red. A task with only one date is a diamond. On a computer, drag a bar to move it, or drag an end to change the start or the due date. On a phone, each name sits above its bar.
 - **List.** Today, All, Waiting and Done, with a one-line box for a quick task. In All, group the tasks by account, status, priority or due date. A tap on a group heading folds it away. Search looks in titles, people, subtasks, notes, updates and file names.
 - **Task page.** The details as one list of fields: priority, account, the person it is assigned to, due date, repeat and who you are waiting on. Then progress, subtasks, notes, and the history of updates and status changes on one thread. Ticking subtasks fills the progress bar. Without subtasks you set the progress by hand.
 - Write updates. Each one is stamped with the time. Attach files up to 25 MB each.

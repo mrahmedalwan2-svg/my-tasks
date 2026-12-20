@@ -6,13 +6,14 @@
 // newer value and the update lists are joined. Deleted things leave a small marker
 // ("gone") so the delete reaches the other device too.
 
-export const VERSION = 1;
+// 2: tasks have a start date. Older apps would drop it when merging, so they stop saving (see store.js).
+export const VERSION = 2;
 export const STATUSES = ['todo', 'doing', 'waiting', 'done'];
 export const STATUS_LABEL = { todo: 'To do', doing: 'In progress', waiting: 'Waiting', done: 'Done' };
 export const REPEATS = { '': 'Does not repeat', workday: 'Every workday', weekly: 'Every week', monthly: 'Every month' };
 export const PRIORITY_LABEL = { 1: 'High', 0: 'Medium', '-1': 'Low' };
 export const prioOf = (t) => { const p = Number(t.priority) || 0; return p > 0 ? 1 : p < 0 ? -1 : 0; };
-export const TASK_FIELDS = ['title', 'account', 'status', 'priority', 'due', 'waitingOn', 'notes', 'repeat', 'statusAt', 'doneAt', 'spawned', 'starter', 'assignee', 'progress'];
+export const TASK_FIELDS = ['title', 'account', 'status', 'priority', 'due', 'waitingOn', 'notes', 'repeat', 'statusAt', 'doneAt', 'spawned', 'starter', 'assignee', 'progress', 'start'];
 export const ACCOUNT_COLORS = ['#117072', '#335A89', '#557A2D', '#CA5728', '#DDA32F', '#720F1A', '#43494E', '#7F878D'];
 
 const DAY = 86400000;
@@ -246,7 +247,7 @@ export function setField(t, k, v, now) {
 
 export function newTask(props, now) {
   const t = { id: uid('t'), createdAt: now, updatedAt: now, m: {}, updates: {} };
-  const base = { title: '', account: '', status: 'todo', priority: 0, due: '', waitingOn: '', assignee: '', progress: 0, notes: '', repeat: '', statusAt: now, doneAt: 0, ...props };
+  const base = { title: '', account: '', status: 'todo', priority: 0, start: '', due: '', waitingOn: '', assignee: '', progress: 0, notes: '', repeat: '', statusAt: now, doneAt: 0, ...props };
   for (const [k, v] of Object.entries(base)) setField(t, k, v, now);
   return t;
 }
@@ -307,7 +308,10 @@ export function completeTask(data, t, now, t0 = today(new Date(now))) {
   setStatus(t, 'done', now);
   if (t.repeat && !t.spawned) {
     setField(t, 'spawned', 1, now);
-    const next = newTask({ title: t.title, account: t.account, priority: t.priority, assignee: t.assignee || '', repeat: t.repeat, notes: t.notes, due: nextDue(t.due, t.repeat, t0) }, now + 1);
+    const due = nextDue(t.due, t.repeat, t0);
+    // The next copy keeps the same number of days between its start and its due date.
+    const start = t.start && t.due && t.start <= t.due ? addDays(due, -dayDiff(t.due, t.start)) : '';
+    const next = newTask({ title: t.title, account: t.account, priority: t.priority, assignee: t.assignee || '', repeat: t.repeat, notes: t.notes, start, due }, now + 1);
     const steps = liveSubs(t);
     if (steps.length) {
       next.subs = {};
@@ -431,6 +435,35 @@ export function monthGrid(anyDay) {
   return { first, last, days };
 }
 
+/* ---------- the timeline (a Gantt chart) ---------- */
+
+// Where a task sits on the timeline: a bar from its start to its due date, or one day when
+// only one of the two is set. Null when it has neither. A start after the due date is drawn
+// the right way round and flagged.
+export function spanOf(t) {
+  const s = t.start || '', d = t.due || '';
+  if (!s && !d) return null;
+  if (s && d) return s <= d ? { from: s, to: d, kind: 'bar' } : { from: d, to: s, kind: 'bar', odd: true };
+  return s ? { from: s, to: s, kind: 'start' } : { from: d, to: d, kind: 'due' };
+}
+
+// The days the timeline shows: from the Sunday of the week before today (or the earliest date)
+// to six weeks ahead (or the latest date), kept within two months back and six months ahead.
+export function timelineRange(tasks, t = today()) {
+  let from = addDays(startOfWeek(t), -7), to = addDays(t, 42);
+  const min = addDays(t, -60), max = addDays(t, 183);
+  for (const x of tasks) {
+    const sp = spanOf(x);
+    if (!sp) continue;
+    if (sp.from < from) from = sp.from < min ? min : sp.from;
+    if (sp.to > to) to = sp.to > max ? max : sp.to;
+  }
+  from = startOfWeek(from);
+  // End on a Saturday, so the last week is whole.
+  while (weekday(to) !== 6) to = addDays(to, 1);
+  return { from, to, days: dayDiff(to, from) + 1 };
+}
+
 export function todayGroups(tasks, t = today()) {
   const open = tasks.filter((x) => x.status !== 'done');
   const overdue = open.filter((x) => x.due && x.due < t).sort(cmpOpen);
@@ -468,6 +501,7 @@ export function statusLine(u, t) {
 export function taskText(data, t, now = new Date()) {
   const lines = [t.title];
   const meta = [`Status: ${STATUS_LABEL[t.status]}`, `Account: ${accName(data, t.account)}`];
+  if (t.start) meta.push(`Start: ${fmtDate(t.start, { now })}`);
   if (t.due) meta.push(`Due: ${fmtDate(t.due, { now })}`);
   if (t.assignee) meta.push(`Assigned to: ${t.assignee}`);
   if (t.waitingOn) meta.push(`Waiting on: ${t.waitingOn}`);
@@ -525,12 +559,12 @@ export function toCSV(data, extra = []) {
     return `"${s.replace(/"/g, '""')}"`;
   };
   const d = (ts) => (ts ? ymd(new Date(ts)) : '');
-  const rows = [['Task', 'Account', 'Status', 'Priority', 'Due', 'Assigned to', 'Progress %', 'Subtasks', 'Waiting on', 'Repeat', 'Created', 'Done', 'Last update', 'Last update date', 'Updates', 'Files', 'Notes']];
+  const rows = [['Task', 'Account', 'Status', 'Priority', 'Start', 'Due', 'Assigned to', 'Progress %', 'Subtasks', 'Waiting on', 'Repeat', 'Created', 'Done', 'Last update', 'Last update date', 'Updates', 'Files', 'Notes']];
   const all = [...liveTasks(data), ...extra].sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
   for (const t of all) {
     const u = lastNote(t);
     const sc = subCount(t);
-    rows.push([t.title, accName(data, t.account), STATUS_LABEL[t.status], PRIORITY_LABEL[prioOf(t)], t.due || '', t.assignee || '', progressOf(t), sc.total ? `${sc.done}/${sc.total}` : '', t.waitingOn || '', t.repeat ? REPEATS[t.repeat] : '', d(t.createdAt), d(t.doneAt), u ? u.text : '', u ? d(u.at) : '', noteCount(t), taskFiles(t).map((f) => f.name).join('; '), t.notes || '']);
+    rows.push([t.title, accName(data, t.account), STATUS_LABEL[t.status], PRIORITY_LABEL[prioOf(t)], t.start || '', t.due || '', t.assignee || '', progressOf(t), sc.total ? `${sc.done}/${sc.total}` : '', t.waitingOn || '', t.repeat ? REPEATS[t.repeat] : '', d(t.createdAt), d(t.doneAt), u ? u.text : '', u ? d(u.at) : '', noteCount(t), taskFiles(t).map((f) => f.name).join('; '), t.notes || '']);
   }
   return '\uFEFF' + rows.map((r) => r.map(cell).join(',')).join('\r\n') + '\r\n';
 }

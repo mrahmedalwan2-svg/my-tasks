@@ -979,13 +979,14 @@ await step('reminders: a changed address is saved again on the next visit; turni
 await step('data saved by a newer version of the app is not written over', async () => {
   await view(laptop.page, 'all');
   await synced(laptop.page);
-  mock.write('active.json', mock.text('active.json').replace('{"v":1,', '{"v":99,'));
+  const V = await laptop.page.evaluate(async () => (await import('./js/model.js')).VERSION);
+  mock.write('active.json', mock.text('active.json').replace(`{"v":${V},`, '{"v":99,'));
   await laptop.page.evaluate(async () => { (await import('./js/store.js')).syncNow(); });
   await until(() => laptop.page.locator('.banner.is-bad', { hasText: 'newer version' }).count(), 'the reason is shown');
   await add(laptop.page, 'Typed on the older version');
   await sleep(2500);
   assert(mock.text('active.json').startsWith('{"v":99,') && !remoteTask('Typed on the older version'), 'nothing was written over the newer data');
-  mock.write('active.json', mock.text('active.json').replace('{"v":99,', '{"v":1,'));
+  mock.write('active.json', mock.text('active.json').replace('{"v":99,', `{"v":${V},`));
   await laptop.page.evaluate(async () => { (await import('./js/store.js')).syncNow(); });
   await until(() => remoteTask('Typed on the older version'), 'the change goes up once the versions match');
   await until(async () => !(await laptop.page.locator('.banner.is-bad').count()), 'message cleared');
@@ -1096,7 +1097,7 @@ await step('week summary, Excel export and backup produce real content', async (
   const [csv] = await Promise.all([laptop.page.waitForEvent('download'), laptop.page.locator('.menu-row', { hasText: 'Export to Excel' }).click()]);
   const csvText = fs.readFileSync(await csv.path(), 'utf8');
   assert(/^my-tasks-\d{4}-\d{2}-\d{2}\.csv$/.test(csv.suggestedFilename()) && csvText.charCodeAt(0) === 0xfeff && csvText.includes('"Check the month-end invoices","North field","To do","Medium",'), 'csv content');
-  assert(csvText.includes('"Priority","Due","Assigned to","Progress %","Subtasks"') && /"Order the scale inhibitor","North field","In progress","High","\d{4}-\d{2}-\d{2}","Omar","100","2\/2"/.test(csvText), 'csv carries priority, person, progress and subtasks:\n' + csvText.split('\r\n').filter((l) => l.includes('scale inhibitor')).join('\n'));
+  assert(csvText.includes('"Priority","Start","Due","Assigned to","Progress %","Subtasks"') && /"Order the scale inhibitor","North field","In progress","High","","\d{4}-\d{2}-\d{2}","Omar","100","2\/2"/.test(csvText), 'csv carries priority, start, person, progress and subtasks:\n' + csvText.split('\r\n').filter((l) => l.includes('scale inhibitor')).join('\n'));
   await until(async () => !(await laptop.page.locator('.overlay').count()), 'menu closed');
   await laptop.page.click('#menu-btn');
   const [bak] = await Promise.all([laptop.page.waitForEvent('download'), laptop.page.locator('.menu-row', { hasText: 'Download a backup' }).click()]);
@@ -1300,7 +1301,7 @@ await step('after one visit the app opens with no connection at all', async () =
   const page = await ctx.newPage();
   await page.goto(mock.siteUrl);
   await page.evaluate(() => navigator.serviceWorker.ready);
-  await until(() => page.evaluate(async () => { const c = await caches.open('my-tasks-v5'); const urls = (await c.keys()).map((r) => r.url); return urls.length >= 23 && ['js/correct.js', 'js/reminders.js', 'icons/badge-96.png'].every((f) => urls.some((u) => u.endsWith(f))); }), 'app files saved for offline use, the new ones included');
+  await until(() => page.evaluate(async () => { const c = await caches.open('my-tasks-v6'); const urls = (await c.keys()).map((r) => r.url); return urls.length >= 23 && ['js/correct.js', 'js/reminders.js', 'icons/badge-96.png'].every((f) => urls.some((u) => u.endsWith(f))); }), 'app files saved for offline use, the new ones included');
   await page.locator('.setup .btn', { hasText: 'Not now' }).click();
   await until(async () => !(await page.locator('.overlay').count()), 'sheet closed');
   await nav(page, 'list');
@@ -1513,6 +1514,101 @@ await step('dashboard: today\'s ring counts what was finished today out of what 
   assert(exp.done >= 2 && label === want, `ring says "${label}", expected "${want}"`);
   await shot(p, '42-laptop-home-ring');
   await nav(p, 'list');
+});
+
+await step('start dates: set on the task page, flagged when after the due date, saved in the new data version', async () => {
+  const p = laptop.page;
+  await view(p, 'all');
+  await add(p, 'Plan the coupon pull');
+  const d = await p.evaluate(async () => { const m = await import('./js/model.js'); const t = m.today(); return { s: m.addDays(t, 2), e: m.addDays(t, 6), late: m.addDays(t, 9), V: m.VERSION }; });
+  await openTask(p, 'Plan the coupon pull');
+  await p.fill('#f-start', d.s); await p.locator('#f-start').blur();
+  await p.fill('#f-due', d.e); await p.locator('#f-due').blur();
+  await until(async () => { const t = Object.values((await p.evaluate(async () => (await import('./js/store.js')).S.data)).tasks).find((x) => x.title === 'Plan the coupon pull'); return t && t.start === d.s && t.due === d.e; }, 'both dates on the task');
+  assert(!(await p.locator('.prop-note').isVisible()), 'no warning while the start is before the due date');
+  await p.fill('#f-start', d.late); await p.locator('#f-start').blur();
+  await until(() => p.locator('.prop-note:visible', { hasText: 'after the due date' }).count(), 'a start after the due date is pointed out');
+  await p.fill('#f-start', d.s); await p.locator('#f-start').blur();
+  await closeTask(p);
+  await synced(p);
+  assert(d.V === 2 && mock.text('active.json').startsWith('{"v":2,'), 'the data file says version 2');
+  const t = remoteTask('Plan the coupon pull');
+  assert(t.start === d.s && t.due === d.e, 'saved on GitHub: ' + JSON.stringify([t.start, t.due]));
+  // The phone picks it up on its next sync and keeps the start date.
+  const onPhone = () => phone.page.evaluate(async () => { const st = await import('./js/store.js'); const t = Object.values(st.S.data.tasks).find((x) => x.title === 'Plan the coupon pull'); if (!t || !t.start) st.syncNow(); return t ? t.start : ''; });
+  await until(async () => (await onPhone()) === d.s, 'the start date reaches the phone', 15000);
+});
+
+await step('timeline: open tasks as bars by account, today marked, a click opens the task, and the choice is kept', async () => {
+  const p = laptop.page;
+  await nav(p, 'calendar');
+  await p.locator('.seg2-b[data-mode="timeline"]').click();
+  await until(() => p.locator('.gt-row').count(), 'rows drawn');
+  const want = await p.evaluate(async () => {
+    const m = await import('./js/model.js'); const { S } = await import('./js/store.js');
+    const open = m.liveTasks(S.data).filter((t) => t.status !== 'done');
+    return { rows: open.filter((t) => m.spanOf(t)).length, bars: open.filter((t) => (m.spanOf(t) || {}).kind === 'bar').length, none: open.filter((t) => !m.spanOf(t)).length };
+  });
+  assert((await p.locator('.gt-row').count()) === want.rows && (await p.locator('.gt-bar').count()) === want.bars && (await p.locator('.gt-pin').count()) === want.rows - want.bars, 'one row per dated open task, bars and diamonds');
+  assert((await p.locator('.gt-now').count()) === 1 && (await p.locator('.gt-day.is-today').count()) === 1, 'today is marked');
+  assert((await p.locator('.gt-grp').count()) >= 2, 'grouped by account');
+  if (want.none) assert(new RegExp(`^${want.none} open tasks? ha(s|ve) no dates`).test(await p.locator('.gt-note').textContent()), 'tasks without dates are counted');
+  const row = p.locator('.gt-row', { has: p.locator('.gt-name', { hasText: 'Plan the coupon pull' }) });
+  assert((await row.locator('.gt-tag').textContent()).includes(' to '), 'the bar is labelled with its dates');
+  await shot(p, '45-laptop-timeline');
+  await row.locator('.gt-bar').click();
+  await until(() => p.locator('#detail-col.is-open .d-title').count(), 'a click opens the task');
+  assert((await p.inputValue('.d-title')) === 'Plan the coupon pull', 'the right task');
+  await closeTask(p);
+  await p.reload();
+  await nav(p, 'calendar');
+  await until(() => p.locator('.gt-row').count(), 'still on the timeline after a reload');
+});
+
+await step('timeline on a computer: drag a bar to move both dates, drag its end to change the due date, Undo', async () => {
+  const p = laptop.page;
+  const title = 'Plan the coupon pull';
+  const row = p.locator('.gt-row', { has: p.locator('.gt-name', { hasText: title }) });
+  await row.scrollIntoViewIfNeeded();
+  const d = await p.evaluate(async () => { const m = await import('./js/model.js'); const t = m.today(); return { s: m.addDays(t, 2), e: m.addDays(t, 6), s2: m.addDays(t, 4), e2: m.addDays(t, 8), e3: m.addDays(t, 7) }; });
+  const dw = await p.evaluate(() => parseFloat(getComputedStyle(document.querySelector('.gt-in')).getPropertyValue('--dw')));
+  const drag = async (fromX, dx) => {
+    const b = await row.locator('.gt-bar').boundingBox();
+    const y = b.y + b.height / 2, x0 = fromX(b);
+    await p.mouse.move(x0, y); await p.mouse.down();
+    await p.mouse.move(x0 + dx / 2, y, { steps: 4 }); await p.mouse.move(x0 + dx, y, { steps: 4 });
+    await p.mouse.up();
+  };
+  await drag((b) => b.x + b.width / 2, 2 * dw + 3);
+  await synced(p);
+  let t = remoteTask(title);
+  assert(t.start === d.s2 && t.due === d.e2, 'both dates moved two days: ' + JSON.stringify([t.start, t.due]));
+  await p.locator('.toast button', { hasText: 'Undo' }).click();
+  await synced(p);
+  t = remoteTask(title);
+  assert(t.start === d.s && t.due === d.e, 'Undo puts both back');
+  await drag((b) => b.x + b.width - 3, dw + 2);
+  await synced(p);
+  t = remoteTask(title);
+  assert(t.start === d.s && t.due === d.e3, 'the end moves the due date only: ' + JSON.stringify([t.start, t.due]));
+  assert(!(await p.locator('#detail-col.is-open').count()), 'a drag opens nothing');
+});
+
+await step('timeline on the phone: names above the bars, a tap opens the task', async () => {
+  const p = phone.page;
+  await nav(p, 'calendar');
+  await p.locator('.seg2-b[data-mode="timeline"]').click();
+  await until(() => p.locator('.gt.is-compact .gt-row').count(), 'compact timeline');
+  const row = p.locator('.gt-row', { has: p.locator('.gt-name', { hasText: 'Plan the coupon pull' }) });
+  await row.scrollIntoViewIfNeeded();
+  const w = await row.locator('.gt-name').evaluate((el) => el.scrollWidth <= el.clientWidth + 1);
+  assert(w, 'the whole name fits');
+  await shot(p, '46-phone-timeline');
+  await row.locator('.gt-bar').tap();
+  await until(() => p.locator('#detail-col.is-open .d-title').count(), 'a tap opens the task');
+  await p.goBack();
+  await until(async () => !(await p.locator('#detail-col.is-open').count()), 'closed');
+  await p.locator('.seg2-b[data-mode="month"]').click();
 });
 
 await step('screens for review', async () => {

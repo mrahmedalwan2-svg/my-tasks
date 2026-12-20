@@ -463,4 +463,42 @@ test('overview weeks count the tasks created as well as the ones finished', () =
   assert.deepEqual(w.map((x) => [x.from, x.created, x.count]), [['2026-11-15', 0, 0], ['2026-11-22', 0, 0], ['2026-11-29', 1, 0], ['2026-12-06', 0, 0], ['2026-12-13', 1, 0], ['2026-12-20', 1, 1]]);
 });
 
+test('start dates: kept when two devices merge, in the export, and on the next copy of a repeating task', () => {
+  const base = M.newTask({ title: 'Coupon pull', start: '2026-12-21', due: '2026-12-24', repeat: 'weekly' }, 1000);
+  assert.equal(M.VERSION, 2, 'data version raised so older apps stop saving');
+  const a = M.normalize(JSON.parse(M.serialize({ ...M.emptyData(), tasks: { [base.id]: base } }))).tasks[base.id];
+  const b = JSON.parse(JSON.stringify(a));
+  M.setField(b, 'start', '2026-12-22', 3000);
+  M.setField(a, 'title', 'Coupon pull, north side', 2000);
+  const m = M.mergeTask(a, b);
+  assert.equal(m.start, '2026-12-22', 'the newer start wins');
+  assert.equal(m.title, 'Coupon pull, north side', 'and the other edit stays');
+  const data = M.emptyData(); data.tasks[m.id] = m;
+  const lines = M.toCSV(data).replace(/^\uFEFF/, '').split('\r\n');
+  const head = lines[0].split(',').map((c) => c.replace(/"/g, ''));
+  assert.equal(lines[1].split('","')[head.indexOf('Start')], '2026-12-22');
+  assert.ok(M.taskText(data, m, new Date('2026-12-20T12:00:00')).includes('Start: Tue 22 Dec'));
+  const next = M.completeTask(data, m, 5000, '2026-12-23');
+  assert.equal(next.due, '2026-12-31');
+  assert.equal(next.start, '2026-12-29', 'the copy keeps two days between start and due');
+  const odd = M.newTask({ title: 'x', start: '2026-12-30', due: '2026-12-24', repeat: 'weekly' }, 1000);
+  assert.equal(M.completeTask(M.emptyData(), odd, 5000, '2026-12-23').start, '', 'a start after the due date is not carried over');
+});
+
+test('timeline: where a task sits, and which days are shown', () => {
+  assert.deepEqual(M.spanOf({ start: '2026-12-21', due: '2026-12-24' }), { from: '2026-12-21', to: '2026-12-24', kind: 'bar' });
+  assert.deepEqual(M.spanOf({ start: '2026-12-28', due: '2026-12-24' }), { from: '2026-12-24', to: '2026-12-28', kind: 'bar', odd: true });
+  assert.deepEqual(M.spanOf({ due: '2026-12-24' }), { from: '2026-12-24', to: '2026-12-24', kind: 'due' });
+  assert.deepEqual(M.spanOf({ start: '2026-12-24', due: '' }), { from: '2026-12-24', to: '2026-12-24', kind: 'start' });
+  assert.equal(M.spanOf({ title: 'no dates' }), null);
+  const T = '2026-12-20';   // a Sunday
+  let r = M.timelineRange([], T);
+  assert.deepEqual([r.from, r.to, r.days], ['2026-12-13', '2027-02-06', 56], 'a week back to six weeks ahead, whole weeks');
+  assert.equal(M.weekday(r.from), 0); assert.equal(M.weekday(r.to), 6);
+  r = M.timelineRange([{ start: '2026-11-30', due: '2027-03-10' }], T);
+  assert.deepEqual([r.from, r.to], ['2026-11-29', '2027-03-13'], 'stretched to the dates, still whole weeks');
+  r = M.timelineRange([{ start: '2025-01-01', due: '2030-01-01' }], T);
+  assert.ok(r.from >= '2026-10-18' && r.to <= '2027-06-26' && M.weekday(r.from) === 0, 'kept within two months back and six ahead: ' + r.from + ' ' + r.to);
+});
+
 console.log(`\n${passed} checks passed${process.exitCode ? ', SOME FAILED' : ''}`);

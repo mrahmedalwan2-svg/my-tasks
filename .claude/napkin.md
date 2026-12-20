@@ -12,7 +12,7 @@
 2. **[2026-12-20] The live site is the `gh-pages` branch, not `main`**
    Do instead: `git push origin main main:gh-pages`, wait about 70 s, then fetch `index.html` or a file not fetched before to confirm. The bare site address can come back as a stored copy.
 3. **[2026-12-20] An older open page can drop details that a newer version saved**
-   Do instead: when the data gains something an older app would lose on merge, raise `VERSION` in `js/model.js` (older apps then stop writing) and change the cache name in `sw.js` (open pages of the earlier version reload).
+   Do instead: when the data gains a field (as `start` did in 4.2, VERSION 2), add it to `TASK_FIELDS`, raise `VERSION` in `js/model.js` (older apps then stop writing), bump `CACHE`/`PAGE_VERSION` in `sw.js` and the `{ v }` answer in `js/app.js`; tests read the version, never hard-code it.
 4. **[2026-12-20] CSS changes break layouts that tests do not see**
    Do instead: take screenshots at 390, 320, 820 and 1440 px (phone, small phone, tablet, laptop), with tasks and with an empty list, and look at them before pushing.
 5. **[2026-12-20] Only the visible screen is kept in the page**

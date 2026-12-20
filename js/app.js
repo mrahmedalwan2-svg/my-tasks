@@ -28,7 +28,7 @@ const ui = {
   view: ['today', 'all', 'waiting', 'done'].includes(saved.view) ? saved.view : 'all',
   account: typeof saved.account === 'string' ? saved.account : '',
   lastAccount: typeof saved.lastAccount === 'string' ? saved.lastAccount : '',
-  cal: { mode: saved.calMode === 'week' ? 'week' : 'month', cursor: M.today(), sel: M.today(), nd: false },
+  cal: { mode: ['week', 'timeline'].includes(saved.calMode) ? saved.calMode : 'month', cursor: M.today(), sel: M.today(), nd: false },
   boardCol: null, navBack: null,
   groupBy: ['account', 'status', 'priority', 'due'].includes(saved.groupBy) ? saved.groupBy : 'account',
   fold: saved.fold && typeof saved.fold === 'object' ? saved.fold : {},
@@ -176,6 +176,7 @@ const ctx = {
   openTask: (id) => openTask(id), toggleDone: (id, el) => toggleDone(id, el), moveTask: (id, status) => setStatusOf(id, status), setDue: (id, date) => setDue(id, date),
   newTask: (pre) => openNewTask(pre), go, goList, goCalendar, filterAccount, search: searchFor,
   redraw: () => renderView(), saveUi: () => saveUi(), canDrag: () => !touch(),
+  setDates: (id, patch) => setDates(id, patch), hold: (on) => { if (on) holdDraw = true; else releaseDraw(); },
 };
 
 function renderView() {
@@ -505,6 +506,20 @@ function setDue(id, date) {
   const prev = t.due || '';
   store.mutate((d, now) => { M.setField(d.tasks[id], 'due', date, now); });
   toast(`Due ${M.fmtDate(date)}`, { action: 'Undo', onAction: () => store.mutate((d, now) => { const x = d.tasks[id]; if (x && !x.gone) M.setField(x, 'due', prev, now); }) });
+}
+
+// Change the start and the due date together (from the timeline), with Undo.
+function setDates(id, patch) {
+  const t = S.data.tasks[id];
+  if (!t || t.gone) return;
+  const prev = { start: t.start || '', due: t.due || '' };
+  const next = { ...prev, ...patch };
+  if (next.start === prev.start && next.due === prev.due) return;
+  const put = (x, v, now) => { for (const k of ['start', 'due']) if ((x[k] || '') !== v[k]) M.setField(x, k, v[k], now); };
+  store.mutate((d, now) => put(d.tasks[id], next, now));
+  const said = next.start && next.due && next.start !== next.due ? `${M.fmtDate(next.start)} to ${M.fmtDate(next.due)}`
+    : next.due ? `Due ${M.fmtDate(next.due)}` : `Starts ${M.fmtDate(next.start)}`;
+  toast(said, { action: 'Undo', onAction: () => store.mutate((d, now) => { const x = d.tasks[id]; if (x && !x.gone) put(x, prev, now); }) });
 }
 
 /* ---------- adding and searching ---------- */
@@ -918,6 +933,8 @@ function buildDetail(t) {
     h('button', { type: 'button', role: 'radio', class: 'seg-b', dataset: { status: s }, onclick: () => changeStatus(s) }, ring(s, 18), h('span', {}, M.STATUS_LABEL[s]))));
   const account = h('select', { id: 'f-account', onchange: () => { setF('account', account.value); ui.lastAccount = account.value; saveUi(); } });
   const due = h('input', { id: 'f-due', type: 'date', onchange: () => setF('due', due.value || '') });
+  const start = h('input', { id: 'f-start', type: 'date', onchange: () => setF('start', start.value || '') });
+  const startNote = h('p', { class: 'prop-note', hidden: true }, 'This is after the due date.');
   const who = h('input', { id: 'f-who', type: 'text', dir: 'auto', list: 'people-list', autocomplete: 'off', placeholder: 'Name' });
   const repeat = h('select', { id: 'f-repeat', onchange: () => setF('repeat', repeat.value) }, Object.entries(M.REPEATS).map(([v, label]) => h('option', { value: v }, label)));
   const pseg = prioSeg((v) => setF('priority', v));
@@ -991,6 +1008,7 @@ function buildDetail(t) {
       prop('flag', 'Priority', pseg.seg, null, null, ' is-stack'),
       prop('list', 'Account', account, 'f-account'),
       prop('user', 'Assigned to', assignee, 'f-assignee'),
+      prop('play', 'Start', start, 'f-start', startNote),
       prop('calendar', 'Due', due, 'f-due', quickRow),
       prop('repeat', 'Repeat', repeat, 'f-repeat'),
       prop('clock', 'Waiting on', who, 'f-who')),
@@ -1007,7 +1025,7 @@ function buildDetail(t) {
   col.ondragleave = () => col.classList.remove('is-drop');
   col.ondrop = (e) => { col.classList.remove('is-drop'); if (e.dataTransfer && e.dataTransfer.files.length) { e.preventDefault(); addPending(e.dataTransfer.files); } };
 
-  D = { id, readOnly: false, crumb: top.querySelector('.detail-top-t'), meta, title, seg, account, due, who, repeat, pseg, assignee, progBar, progText, progNote, range, subsEl, subsCount, saveAssignee, quickRow, notes, comp, pendEl, postBtn, attachBtn, timeline, count, pending: [], posting: false, editing: null, saveTitle, saveNotes, saveWho };
+  D = { id, readOnly: false, crumb: top.querySelector('.detail-top-t'), meta, title, seg, account, due, start, startNote, who, repeat, pseg, assignee, progBar, progText, progNote, range, subsEl, subsCount, saveAssignee, quickRow, notes, comp, pendEl, postBtn, attachBtn, timeline, count, pending: [], posting: false, editing: null, saveTitle, saveNotes, saveWho };
   comp.value = drafts.get(id) || '';
   refreshDetail(true);
   body.scrollTop = 0;
@@ -1032,6 +1050,8 @@ function refreshDetail(first) {
   put(D.who, t.waitingOn || '');
   put(D.assignee, t.assignee || '');
   put(D.due, t.due || '');
+  put(D.start, t.start || '');
+  D.startNote.hidden = !(t.start && t.due && t.start > t.due);
   put(D.repeat, t.repeat || '');
   if (D.account !== act) {
     const opts = accounts().map((a) => h('option', { value: a.id }, a.name));
@@ -1341,7 +1361,7 @@ function openMenu() {
     store.connected() ? item('phone', 'Connect another device', 'Show a code or link for your phone or laptop', openDeviceSheet) : null,
     item('sync', store.connected() ? 'Sync and connection' : 'Connect GitHub', store.connected() ? S.cfg.repo : 'Sync between devices and attach files', store.connected() ? openSyncSheet : () => openSetup()),
     item('note', 'How it works', 'A one-minute guide', openHelp),
-    h('p', { class: 'menu-ver' }, 'My Tasks 4.1', h('br'), 'Created by ', h('b', {}, 'Ahmed Alwan')));
+    h('p', { class: 'menu-ver' }, 'My Tasks 4.2', h('br'), 'Created by ', h('b', {}, 'Ahmed Alwan')));
   openSheet({ title: 'Menu', body });
 }
 
@@ -1526,6 +1546,7 @@ function openHelp() {
       li('Dashboard.', 'Shows what is late and what is due today, with charts of your open tasks by status, account and person. Tap a number or a bar to see those tasks.'),
       li('Board.', 'Four columns: To do, In progress, Waiting, Done. Use the three dots on a card to move it. On a computer you can also drag the card.'),
       li('Calendar.', 'Month or week. Tap a day to see what is due and to add a task for it. On a computer, drag a task to another day to change its date.'),
+      li('Timeline.', 'Calendar, Timeline shows open tasks as bars from their start date to their due date, grouped by account, with today marked in red. Set Start on the task page. On a computer, drag a bar to move it, or drag its ends to change the dates.'),
       li('List.', 'Today, All, Waiting and Done. Type in the box at the top for a quick task. In All, group the tasks by account, status, priority or due date, and tap a group heading to fold it away.'),
       li('Task page.', 'Tap a task to open it. Add subtasks and tick them, and the progress bar fills by itself. Write updates and attach emails, Word files, PDFs or photos up to 25 MB each.'),
       li('Finish.', 'Tap the circle. A repeating task then adds its next copy, and asks first if you tick a copy before its date.'),
@@ -1536,7 +1557,7 @@ function openHelp() {
       li('Sync.', 'Changes save to your private GitHub repo and show on your other devices within about 15 seconds. Without a connection they wait on the device and go up later.'),
       li('Older tasks.', 'Tasks finished more than 30 days ago move to List, Done, Show older finished tasks.'),
       li('Home Screen.', 'On the phone, use the browser menu to add this page to the Home Screen. It then opens like an app.')),
-    h('p', { class: 'help-by' }, 'My Tasks 4.1, created by ', h('b', {}, 'Ahmed Alwan'), '.')) });
+    h('p', { class: 'help-by' }, 'My Tasks 4.2, created by ', h('b', {}, 'Ahmed Alwan'), '.')) });
 }
 
 /* ---------- the app's mark ---------- */
@@ -1616,7 +1637,7 @@ function start() {
   if ('serviceWorker' in navigator && window.isSecureContext) {
     // The service worker asks which version this page runs, so it can reload pages left on an older one.
     navigator.serviceWorker.addEventListener('message', (e) => {
-      if (e.data && e.data.type === 'version?' && e.ports && e.ports[0]) e.ports[0].postMessage({ v: 5 });
+      if (e.data && e.data.type === 'version?' && e.ports && e.ports[0]) e.ports[0].postMessage({ v: 6 });
       // A tap on a reminder while the app is open: show what is due.
       if (e.data && e.data.type === 'show' && e.data.view === 'today') showDue();
     });
