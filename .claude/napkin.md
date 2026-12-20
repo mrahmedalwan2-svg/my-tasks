@@ -14,7 +14,7 @@
 3. **[2026-12-20] An older open page can drop details that a newer version saved**
    Do instead: when the data gains a field (as `start` did in 4.2, VERSION 2), add it to `TASK_FIELDS`, raise `VERSION` in `js/model.js` (older apps then stop writing), bump `CACHE`/`PAGE_VERSION` in `sw.js` and the `{ v }` answer in `js/app.js`; tests read the version, never hard-code it.
 4. **[2026-12-20] CSS changes break layouts that tests do not see**
-   Do instead: take screenshots at 390, 320, 820 and 1440 px (phone, small phone, tablet, laptop), with tasks and with an empty list, and look at them before pushing.
+   Do instead: take screenshots at 390, 320, 820 and 1440 px (phone, small phone, tablet, laptop), with tasks and with an empty list, and look at them before pushing. In phone emulation open things with `.tap()` before judging a grey box: a `.click()` leaves a pointer-hover look that real phones never show.
 5. **[2026-12-20] Only the visible screen is kept in the page**
    Do instead: let `renderView()` clear the other three screens. In tests, switch screen with the `nav()` helper before selecting rows or cards.
 6. **[2026-12-20] A text box sized while hidden gets zero height**
