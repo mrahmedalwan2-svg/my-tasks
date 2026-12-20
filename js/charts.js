@@ -13,7 +13,7 @@ export function svgEl(tag, attrs = {}, text) {
 export function donut(parts, { size = 176, thick = 22, value = '', label = '' } = {}) {
   const r = (size - thick) / 2, c = 2 * Math.PI * r, mid = size / 2;
   const svg = svgEl('svg', { viewBox: `0 0 ${size} ${size}`, width: size, height: size, class: 'donut', role: 'img', 'aria-label': `${value} ${label}`.trim() });
-  svg.append(svgEl('circle', { cx: mid, cy: mid, r, fill: 'none', stroke: '#ECEFF0', 'stroke-width': thick }));
+  svg.append(svgEl('circle', { cx: mid, cy: mid, r, fill: 'none', stroke: '#ECEFF0', 'stroke-width': thick, class: 'donut-track' }));
   const live = parts.filter((p) => p.value > 0);
   const total = live.reduce((n, p) => n + p.value, 0);
   const gap = live.length > 1 ? 2 : 0;

@@ -51,8 +51,8 @@
    Do instead: keep the question in `okToFinish()` for a copy ticked before its date, and say the next due date in the message.
 5. **[2026-12-20] Text typed by a person must never run as code**
    Do instead: build elements with `h()` and text nodes only. No `innerHTML`. Keep the page policy at `script-src 'self'`.
-6. **[2026-12-20] The look is fixed: red and greys, flat**
-   Do instead: use only the colours in `:root` of `css/app.css`. Red stays at full strength and marks one action or what needs attention. No gradients; shadows only under floating layers.
+6. **[2026-12-20] The look is fixed: red and greys, flat, in a light and a dark version**
+   Do instead: use the tokens in `:root` (dark values in `:root[data-theme="dark"]`); dark fills with light text use `--fill`/`--on-fill`, red text `--red-t`, the page `--page`; text on amber or yellow chips is fixed `#2A2F30`. Check new screens in both looks. No gradients.
 7. **[2026-12-20] On a computer the account filter is in the side rail**
    Do instead: in tests pick it with `acctFilter(page, name)` (`.chip:visible, .side-acc:visible`); the chip row is hidden from 960 px.
 8. **[2026-12-20] Reminders come from a scheduled job in the data repo, not from the page**
@@ -76,4 +76,4 @@
 6. **[2026-12-20] The morning reminder goes out at 08:30 the owner's time (UTC+4)**
    Do instead: keep the cron at `30 4 * * *` unless the owner asks for another time.
 7. **[2026-12-20] Bring in the best ideas from the leading task apps, in published stages**
-   Do instead: 4.1 smart add (Todoist) + swipe (Things) + done pop + today ring; 4.2 Timeline with start dates; 4.3 command menu (Linear) + dark mode. Publish and verify each stage live before the next.
+   Do instead: done so far: 4.1 smart add (Todoist), swipe (Things), done pop, today ring; 4.2 Timeline with start dates; 4.3 command menu (Linear) and dark mode. Publish and verify each stage live before the next.

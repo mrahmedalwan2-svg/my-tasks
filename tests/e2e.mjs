@@ -1301,7 +1301,7 @@ await step('after one visit the app opens with no connection at all', async () =
   const page = await ctx.newPage();
   await page.goto(mock.siteUrl);
   await page.evaluate(() => navigator.serviceWorker.ready);
-  await until(() => page.evaluate(async () => { const c = await caches.open('my-tasks-v6'); const urls = (await c.keys()).map((r) => r.url); return urls.length >= 23 && ['js/correct.js', 'js/reminders.js', 'icons/badge-96.png'].every((f) => urls.some((u) => u.endsWith(f))); }), 'app files saved for offline use, the new ones included');
+  await until(() => page.evaluate(async () => { const c = await caches.open('my-tasks-v7'); const urls = (await c.keys()).map((r) => r.url); return urls.length >= 23 && ['js/correct.js', 'js/reminders.js', 'icons/badge-96.png'].every((f) => urls.some((u) => u.endsWith(f))); }), 'app files saved for offline use, the new ones included');
   await page.locator('.setup .btn', { hasText: 'Not now' }).click();
   await until(async () => !(await page.locator('.overlay').count()), 'sheet closed');
   await nav(page, 'list');
@@ -1609,6 +1609,75 @@ await step('timeline on the phone: names above the bars, a tap opens the task', 
   await p.goBack();
   await until(async () => !(await p.locator('#detail-col.is-open').count()), 'closed');
   await p.locator('.seg2-b[data-mode="month"]').click();
+});
+
+await step('command menu: Ctrl+K from anywhere, find a task and open it, run an action, add a task with smart add', async () => {
+  const p = laptop.page;
+  await view(p, 'all');
+  await p.click('#add-input');
+  await p.keyboard.press('Control+k');
+  await until(() => p.locator('.cmdk-input').count(), 'opens even while typing in a box');
+  assert(await p.evaluate(() => document.activeElement.classList.contains('cmdk-input')), 'the menu has the focus');
+  await p.keyboard.type('coupon pull');
+  await until(async () => (await p.locator('.cmdk-item .cmdk-l').first().textContent()) === 'Plan the coupon pull', 'the task is the first result');
+  await shot(p, '47-laptop-command-menu');
+  await p.keyboard.press('Enter');
+  await until(() => p.locator('#detail-col.is-open .d-title').count(), 'Enter opens the task');
+  assert((await p.inputValue('.d-title')) === 'Plan the coupon pull', 'the right task');
+  await closeTask(p);
+  // Arrow keys move, Escape closes.
+  await p.keyboard.press('Control+k');
+  await until(() => p.locator('.cmdk-item.is-on').count(), 'first item marked');
+  const first = await p.locator('.cmdk-item.is-on .cmdk-l').textContent();
+  await p.keyboard.press('ArrowDown');
+  assert((await p.locator('.cmdk-item.is-on .cmdk-l').textContent()) !== first, 'down moves the mark');
+  await p.keyboard.press('Escape');
+  await until(async () => !(await p.locator('.cmdk').count()), 'Escape closes');
+  // An action: go to the timeline.
+  await p.keyboard.press('Control+k');
+  await p.keyboard.type('timeline');
+  await until(async () => (await p.locator('.cmdk-item .cmdk-l').allTextContents()).includes('Timeline'), 'Timeline is offered');
+  await p.locator('.cmdk-item', { hasText: 'Timeline' }).first().click();
+  await until(() => p.locator('.gt-row').count(), 'the timeline opens');
+  // Add a task straight from the menu: the smart words are read.
+  await p.keyboard.press('Control+k');
+  await p.keyboard.type('Order sample bottles tomorrow !high');
+  const add = p.locator('.cmdk-item', { hasText: 'Add task: Order sample bottles' });
+  await until(() => add.count(), 'Add task is offered');
+  assert(/due .*High priority/.test(await add.locator('.cmdk-h').textContent()), 'it says what it read');
+  await add.click();
+  await until(async () => /^Task added: due /.test(await toastText(p)), 'it says the task was added');
+  await synced(p);
+  const t = await until(() => remoteTask('Order sample bottles'), 'on GitHub');
+  const tomorrow = await p.evaluate(async () => { const m = await import('./js/model.js'); return m.addDays(m.today(), 1); });
+  assert(t && t.due === tomorrow && t.priority === 1, 'added with its date and priority: ' + JSON.stringify(t && [t.due, t.priority]));
+  await nav(p, 'list');
+});
+
+await step('appearance: dark, light or automatic; kept on the device after a reload', async () => {
+  const p = laptop.page;
+  const look = () => p.evaluate(() => [document.documentElement.dataset.theme, document.querySelector('meta[name="theme-color"]').content, getComputedStyle(document.body).backgroundColor]);
+  assert(JSON.stringify(await look()) === JSON.stringify(['light', '#FFFFFF', 'rgb(244, 246, 247)']), 'light to start with: ' + JSON.stringify(await look()));
+  await p.click('#menu-btn');
+  await p.locator('.menu-row', { hasText: 'Appearance' }).click();
+  await p.locator('.look-opt[data-look="dark"]').click();
+  await until(async () => (await look())[0] === 'dark', 'dark now');
+  assert(JSON.stringify(await look()) === JSON.stringify(['dark', '#2A2F30', 'rgb(0, 0, 0)']), 'dark page and bar colour: ' + JSON.stringify(await look()));
+  await shot(p, '48-laptop-dark');
+  await p.reload();
+  await until(async () => (await look())[0] === 'dark', 'still dark after a reload');
+  // Automatic follows the computer.
+  await p.evaluate(() => window.myTheme.set('auto'));
+  await p.emulateMedia({ colorScheme: 'light' });
+  await until(async () => (await look())[0] === 'light', 'automatic and the computer is light');
+  await p.emulateMedia({ colorScheme: 'dark' });
+  await until(async () => (await look())[0] === 'dark', 'automatic follows the computer to dark');
+  await p.emulateMedia({ colorScheme: 'light' });
+  await p.click('#menu-btn');
+  await p.locator('.menu-row', { hasText: 'Appearance' }).click();
+  await p.locator('.look-opt[data-look="light"]').click();
+  await until(async () => (await look())[0] === 'light', 'back to light');
+  assert(await p.evaluate(() => localStorage.getItem('mytasks.theme')) === 'light', 'the choice is kept on this device');
 });
 
 await step('screens for review', async () => {

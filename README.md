@@ -11,6 +11,8 @@ The app is only these files. Your tasks are not in this repo. They are saved in 
 
 - **Look.** On a computer: a dark side rail with the four screens, your accounts and the creator card, white cards on a light page, and the list as a table with columns for status, priority, person, due date and progress. On a phone: a bottom tab bar with the red plus for a new task in the middle, and one line of labels under each task.
 - **Smart add.** Type the details into the name and they fill themselves in: a date (`fri`, `tomorrow`, `next week`, `in 3 days`, `25 dec`, `25/12`), `#account` (the first letters are enough), `!high` or `!low`, and `@name`. Chips under the box show what was understood, and the cross on a chip keeps those words in the name. Works in the list's quick box and in the New task sheet.
+- **Command menu.** On a computer, Ctrl+K (Cmd+K on a Mac) opens a search box for everything: type part of a task's name and press Enter to open it, jump to a screen, run an action, or add the typed text as a task (smart add reads it). N adds a task, / searches, 1 to 4 switch screens.
+- **Appearance.** Menu, Appearance: Light, Dark, or Automatic (the same as the phone or computer). Each device keeps its own choice.
 - **Swipe.** On a phone, swipe a task in the list to the right to finish it, or to the left to move it to tomorrow. Ticking a task off plays a short check-mark pop first.
 - **Dashboard.** A greeting with a ring for today (finished today out of due today and late), a health check (on track, needs attention, behind), five numbers, a card for each account with how far it is and how it is doing, what needs attention, the next 7 days, tasks created and finished per week, open tasks by status, the workload of each person by status, and the latest activity. A tap on a number, card, bar or line opens those tasks.
 - **Board.** Four columns: To do, In progress, Waiting, Done. Move a card with its menu, or drag it on a computer.
@@ -82,6 +84,8 @@ The data file carries a version number. An app that is older than the data does 
 | `js/mail.js`, `js/mail-worker.js`, `js/mail-read.js` | Email preview. The file is read in a background worker. Loaded only when used |
 | `js/correct.js` | Text correction: asking the checker, which words to leave alone, and the list of changes |
 | `js/smart.js` | Smart add: reads a date, an account, a priority and a person from a task name |
+| `js/cmdk.js` | The command menu (Ctrl+K): draws the list and steers it with the keyboard |
+| `js/theme.js` | Picks the light or the dark look before the page is drawn |
 | `js/reminders.js` | Turns reminders on and off for this device |
 | `js/qr.js` | The connect code. Loaded only when used |
 | `js/vendor/` | Three open-source libraries, with their licences |

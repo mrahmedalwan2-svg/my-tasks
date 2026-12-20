@@ -11,6 +11,7 @@ import { avatar, prioChip, dueBadge, progressBit, statusPill, OWNER } from './pa
 import * as fix from './correct.js';
 import * as remind from './reminders.js';
 import * as Q from './smart.js';
+import { openPalette } from './cmdk.js';
 
 const $ = (id) => document.getElementById(id);
 const UI_KEY = 'mytasks.ui';
@@ -1355,14 +1356,99 @@ function openMenu() {
   const body = h('div', { class: 'menu-list' },
     item('list', 'Accounts', 'Rename, add or reorder your accounts', openAccounts),
     item('bell', 'Reminders', remind.isOn() ? `On for this ${store.device()}` : 'A notification when tasks are due or late', openReminders),
-    item('copy', 'Copy week summary', 'Done, in progress, waiting and overdue, by account', async () => { if (await copyText(M.weekText(S.data))) toast('Week summary copied. Paste it into an email.'); }),
-    item('download', 'Export to Excel', 'All tasks as a .csv file that Excel opens', () => saveBlob(new Blob([M.toCSV(S.data)], { type: 'text/csv' }), `my-tasks-${M.today()}.csv`)),
+    item('copy', 'Copy week summary', 'Done, in progress, waiting and overdue, by account', copyWeek),
+    item('grid', 'Appearance', `${LOOKS[lookNow()][0]} now. Choose light, dark or automatic`, openAppearance),
+    touch() ? null : item('search', 'Command menu', `${MOD}+K: jump to any task, screen or action`, openCommandMenu),
+    item('download', 'Export to Excel', 'All tasks as a .csv file that Excel opens', exportCsv),
     item('download', 'Download a backup', 'Everything as one .json file', () => saveBlob(new Blob([store.backupText()], { type: 'application/json' }), `my-tasks-backup-${M.today()}.json`)),
     store.connected() ? item('phone', 'Connect another device', 'Show a code or link for your phone or laptop', openDeviceSheet) : null,
     item('sync', store.connected() ? 'Sync and connection' : 'Connect GitHub', store.connected() ? S.cfg.repo : 'Sync between devices and attach files', store.connected() ? openSyncSheet : () => openSetup()),
     item('note', 'How it works', 'A one-minute guide', openHelp),
-    h('p', { class: 'menu-ver' }, 'My Tasks 4.2', h('br'), 'Created by ', h('b', {}, 'Ahmed Alwan')));
+    h('p', { class: 'menu-ver' }, 'My Tasks 4.3', h('br'), 'Created by ', h('b', {}, 'Ahmed Alwan')));
   openSheet({ title: 'Menu', body });
+}
+
+async function copyWeek() {
+  if (await copyText(M.weekText(S.data))) toast('Week summary copied. Paste it into an email.');
+}
+function exportCsv() { saveBlob(new Blob([M.toCSV(S.data)], { type: 'text/csv' }), `my-tasks-${M.today()}.csv`); }
+
+/* ---------- appearance: light, dark or automatic ---------- */
+
+const LOOKS = { light: ['Light', 'White cards on a light grey page'], dark: ['Dark', 'Dark grey cards on a black page, easier on the eyes at night'], auto: ['Automatic', 'Light or dark, the same as this device, and it changes with it'] };
+const lookNow = () => (window.myTheme ? window.myTheme.get() : 'light');
+function setLook(v) {
+  if (!window.myTheme) return;
+  window.myTheme.set(v);
+  toast(`${LOOKS[v][0]} look on this ${store.device()}`);
+}
+function openAppearance() {
+  const now = lookNow();
+  const opt = (v) => h('button', { type: 'button', role: 'radio', class: `look-opt${now === v ? ' is-on' : ''}`, 'aria-checked': now === v ? 'true' : 'false', dataset: { look: v },
+    onclick: () => { closeLayer(); setLook(v); } },
+    h('span', { class: `look-pic is-${v}`, 'aria-hidden': 'true' }, h('i', {}), h('i', {}), h('i', {})),
+    h('span', { class: 'look-t' }, h('b', {}, LOOKS[v][0]), h('small', {}, LOOKS[v][1])),
+    now === v ? icon('check', 20) : null);
+  openSheet({ title: 'Appearance', body: h('div', {},
+    h('div', { class: 'look-list', role: 'radiogroup', 'aria-label': 'Appearance' }, opt('light'), opt('dark'), opt('auto')),
+    h('p', { class: 'muted look-note' }, 'Each device keeps its own choice.')) });
+}
+
+/* ---------- the command menu (Ctrl+K), as in Linear ---------- */
+
+const MOD = /Mac|iPhone|iPad/.test(navigator.platform || '') ? '\u2318' : 'Ctrl';
+function openCommandMenu() {
+  if (document.querySelector('.overlay')) return;
+  openPalette({ build: commands });
+}
+// Adds a task typed in the command menu, reading a date, #account, !priority and @person.
+function addFromMenu(read) {
+  const title = (read.title || '').trim();
+  if (!title) { toast('Add a name for the task as well.'); return; }
+  const props = { title, account: ui.account && ui.account !== '__none' ? ui.account : (accountById(ui.lastAccount) ? ui.lastAccount : (accounts()[0] || {}).id || '') };
+  for (const k of ['account', 'due', 'priority', 'assignee']) if (read[k] !== undefined) props[k] = read[k];
+  let id = null;
+  store.mutate((d, now) => { const t = M.newTask(props, now); d.tasks[t.id] = t; id = t.id; ui.flash = t.id; });
+  toast(read.found.length ? `Task added: ${smartSummary(read)}` : 'Task added', { action: 'Open', onAction: () => openTask(id), ms: 6000 });
+}
+function commands(q) {
+  const words = q.toLowerCase().split(/\s+/).filter(Boolean);
+  const hit = (text) => words.every((w) => text.toLowerCase().includes(w));
+  const keep = (list) => (words.length ? list.filter((x) => hit(`${x.label} ${x.keys || ''}`)) : list);
+  const actions = keep([
+    { label: 'New task', ic: 'plus', kbd: 'N', keys: 'add create', run: () => openNewTask({}) },
+    { label: 'Search tasks', ic: 'search', kbd: '/', keys: 'find', run: () => openSearch() },
+    { label: 'Copy week summary', ic: 'copy', keys: 'report email', run: copyWeek },
+    { label: 'Export to Excel', ic: 'download', keys: 'csv download', run: exportCsv },
+    { label: 'Reminders', ic: 'bell', keys: 'notification alert', run: openReminders },
+    { label: 'Accounts', ic: 'list', hint: 'Rename, add or reorder', keys: 'projects clients', run: openAccounts },
+    { label: 'Sync now', ic: 'sync', keys: 'github save refresh', run: () => store.syncNow() },
+    ...Object.entries(LOOKS).filter(([v]) => v !== lookNow()).map(([v, [name]]) => ({ label: `Appearance: ${name}`, ic: 'grid', keys: `theme look ${v === 'dark' ? 'night' : ''}`, run: () => setLook(v) })),
+    { label: 'How it works', ic: 'note', keys: 'help guide keyboard shortcuts', run: openHelp },
+  ]);
+  const screens = keep([
+    { label: 'Dashboard', ic: 'dash', kbd: '1', keys: 'go home', run: () => go('home') },
+    { label: 'Board', ic: 'board', kbd: '2', keys: 'go columns kanban', run: () => go('board') },
+    { label: 'Calendar', ic: 'calendar', kbd: '3', keys: 'go month week', run: () => { if (ui.cal.mode === 'timeline') { ui.cal.mode = 'month'; saveUi(); } go('calendar'); } },
+    { label: 'Timeline', ic: 'calendar', keys: 'go gantt', run: () => { ui.cal.mode = 'timeline'; saveUi(); go('calendar'); } },
+    { label: 'List', ic: 'list', kbd: '4', keys: 'go tasks', run: () => go('list') },
+    { label: 'Due today and late', ic: 'alert', keys: 'go today overdue', run: () => goList('today') },
+    { label: 'Waiting on others', ic: 'pause', keys: 'go waiting', run: () => goList('waiting') },
+    { label: 'Finished tasks', ic: 'check', keys: 'go done', run: () => goList('done') },
+  ]);
+  const accts = keep(accounts().map((a) => ({ label: a.name, lead: h('i', { class: 'sw', style: { background: a.color } }), hint: 'Show only this account', keys: 'account filter', run: () => filterAccount(a.id) })));
+  if (!words.length) return [{ title: 'Actions', items: actions }, { title: 'Go to', items: screens }, { title: 'Accounts', items: accts }];
+  // Tasks: names that hold every word typed, open ones first, then the closest match.
+  // A match in the name ranks above a match on the account or the person only.
+  const ql = q.toLowerCase();
+  const rank = (t) => { const n = (t.title || '').toLowerCase(); return n.startsWith(ql) ? 2 : hit(n) ? 1 : 0; };
+  const found = allTasks().filter((t) => hit(`${t.title} ${accountName(t.account)} ${t.assignee || ''}`))
+    .sort((a, b) => rank(b) - rank(a) || (a.status === 'done') - (b.status === 'done') || M.cmpOpen(a, b))
+    .slice(0, 8)
+    .map((t) => ({ label: t.title || 'Untitled', lead: ring(t.status, 18), hint: [accountName(t.account), t.due ? M.fmtDate(t.due, { weekdayName: false }) : ''].filter(Boolean).join(', '), run: () => openTask(t.id) }));
+  const read = Q.parseQuickAdd(q, { accounts: accounts(), people: people(), today: M.today() });
+  const add = read.title ? [{ label: `Add task: ${read.title}`, ic: 'plus', hint: read.found.length ? smartSummary(read) : '', run: () => addFromMenu(read) }] : [];
+  return [{ title: 'Tasks', items: found }, { title: 'Actions', items: actions }, { title: 'Go to', items: screens }, { title: 'Accounts', items: accts }, { title: 'New', items: add }];
 }
 
 function openAccounts() {
@@ -1554,10 +1640,12 @@ function openHelp() {
       li('Correct.', 'Press Correct beside a title, the notes, the subtasks or an update to fix spelling and grammar. Every change is marked, and a tap on one keeps your own words.'),
       li('Reminders.', 'Menu, Reminders turns on a morning notification on this device with what is due today and what is late. Turn it on once on each device.'),
       li('Report.', 'Menu, Copy week summary gives a text you can paste into an email. Export to Excel gives every task.'),
+      li('Keyboard.', `On a computer, ${MOD}+K opens the command menu: type part of a task's name, a screen or an action and press Enter. N adds a task, / searches, 1 to 4 switch screens.`),
+      li('Appearance.', 'Menu, Appearance: light, dark, or the same as your phone or computer.'),
       li('Sync.', 'Changes save to your private GitHub repo and show on your other devices within about 15 seconds. Without a connection they wait on the device and go up later.'),
       li('Older tasks.', 'Tasks finished more than 30 days ago move to List, Done, Show older finished tasks.'),
       li('Home Screen.', 'On the phone, use the browser menu to add this page to the Home Screen. It then opens like an app.')),
-    h('p', { class: 'help-by' }, 'My Tasks 4.2, created by ', h('b', {}, 'Ahmed Alwan'), '.')) });
+    h('p', { class: 'help-by' }, 'My Tasks 4.3, created by ', h('b', {}, 'Ahmed Alwan'), '.')) });
 }
 
 /* ---------- the app's mark ---------- */
@@ -1606,6 +1694,7 @@ function wire() {
   $('sync-btn').addEventListener('click', () => (store.connected() ? openSyncSheet() : openSetup()));
   $('file-input').addEventListener('change', (e) => { addPending(e.target.files); e.target.value = ''; });
   document.addEventListener('keydown', (e) => {
+    if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && (e.key === 'k' || e.key === 'K')) { e.preventDefault(); openCommandMenu(); return; }
     const typing = /^(INPUT|TEXTAREA|SELECT)$/.test((e.target && e.target.tagName) || '');
     if (e.key === 'Escape' && !typing && layerCount() && !document.querySelector('.overlay') && !document.querySelector('.menu')) { closeLayer(); return; }
     if (typing || e.ctrlKey || e.metaKey || e.altKey || document.querySelector('.overlay')) return;
@@ -1637,7 +1726,7 @@ function start() {
   if ('serviceWorker' in navigator && window.isSecureContext) {
     // The service worker asks which version this page runs, so it can reload pages left on an older one.
     navigator.serviceWorker.addEventListener('message', (e) => {
-      if (e.data && e.data.type === 'version?' && e.ports && e.ports[0]) e.ports[0].postMessage({ v: 6 });
+      if (e.data && e.data.type === 'version?' && e.ports && e.ports[0]) e.ports[0].postMessage({ v: 7 });
       // A tap on a reminder while the app is open: show what is due.
       if (e.data && e.data.type === 'show' && e.data.view === 'today') showDue();
     });
