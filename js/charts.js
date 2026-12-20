@@ -10,7 +10,7 @@ export function svgEl(tag, attrs = {}, text) {
 }
 
 // A ring split by share. parts: [{ value, color }]. It starts at the top and runs clockwise.
-export function donut(parts, { size = 168, thick = 26, value = '', label = '' } = {}) {
+export function donut(parts, { size = 176, thick = 22, value = '', label = '' } = {}) {
   const r = (size - thick) / 2, c = 2 * Math.PI * r, mid = size / 2;
   const svg = svgEl('svg', { viewBox: `0 0 ${size} ${size}`, width: size, height: size, class: 'donut', role: 'img', 'aria-label': `${value} ${label}`.trim() });
   svg.append(svgEl('circle', { cx: mid, cy: mid, r, fill: 'none', stroke: '#ECEFF0', 'stroke-width': thick }));
@@ -24,7 +24,7 @@ export function donut(parts, { size = 168, thick = 26, value = '', label = '' } 
     svg.append(svgEl('circle', { cx: mid, cy: mid, r, fill: 'none', stroke: p.color, 'stroke-width': thick, 'stroke-dasharray': `${dash} ${c - dash}`, 'stroke-dashoffset': -start, transform: `rotate(-90 ${mid} ${mid})` }));
     start += len;
   }
-  svg.append(svgEl('text', { x: mid, y: mid + 6, 'text-anchor': 'middle', class: 'donut-n' }, String(value)));
+  svg.append(svgEl('text', { x: mid, y: mid + 4, 'text-anchor': 'middle', class: 'donut-n' }, String(value)));
   svg.append(svgEl('text', { x: mid, y: mid + 26, 'text-anchor': 'middle', class: 'donut-l' }, label));
   return svg;
 }

@@ -1,5 +1,7 @@
 # My Tasks
 
+Created by Ahmed Alwan.
+
 A task manager that runs in the browser on a phone and a computer, with a dashboard, a board, a calendar and a list.
 Each task has a status, a priority, an account, a person, a due date, subtasks and a dated list of updates, and you can attach files to an update: emails, Word and Excel files, PDFs, photos.
 
@@ -7,6 +9,7 @@ The app is only these files. Your tasks are not in this repo. They are saved in 
 
 ## What it does
 
+- **Look.** On a computer: a dark side rail with the four screens and your accounts, white cards on a light page, and the list as a table with columns for status, priority, person, due date and progress. On a phone: a bottom tab bar, a red button for a new task, and one line of labels under each task.
 - **Dashboard.** What is late and what is due today, with flat charts of the open tasks by status, account and person, the next 7 days, and the tasks finished per week. A tap on a number or a bar opens those tasks.
 - **Board.** Four columns: To do, In progress, Waiting, Done. Move a card with its menu, or drag it on a computer.
 - **Calendar.** Month or week. Pick a day to see what is due and to add a task for it. On a computer, drag a task to another day to change its date.

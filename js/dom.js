@@ -13,7 +13,7 @@ export function h(tag, attrs, ...kids) {
       if (v === null || v === undefined || v === false) continue;
       if (k === 'class') el.className = v;
       else if (k === 'dataset') Object.assign(el.dataset, v);
-      else if (k === 'style') Object.assign(el.style, v);
+      else if (k === 'style') { for (const [prop, val] of Object.entries(v)) { if (prop.startsWith('--')) el.style.setProperty(prop, val); else el.style[prop] = val; } }
       else if (k.startsWith('on') && typeof v === 'function') el.addEventListener(k.slice(2), v);
       else if (PROPS.has(k)) el[k] = v;
       else if (v === true) el.setAttribute(k, '');
@@ -68,6 +68,10 @@ const ICONS = {
   user: ['M12 4.5a3.7 3.7 0 1 0 0 7.4a3.7 3.7 0 0 0 0-7.4z', 'M5 20a7 7 0 0 1 14 0'],
   left: ['M15 6l-6 6 6 6'],
   bell: ['M6 16.5V11a6 6 0 0 1 12 0v5.5l1.5 2h-15z', 'M10 20.5a2 2 0 0 0 4 0'],
+  play: ['M8 5.5v13l10.5-6.5z'],
+  pause: ['M9 5.5v13', 'M15 5.5v13'],
+  grid: ['M4 4h7v7H4z', 'M13 4h7v7h-7z', 'M4 13h7v7H4z', 'M13 13h7v7h-7z'],
+  logo: ['M7.5 12.5l3 3 6-6.5'],
   spell: ['M3.5 16.5l4.2-11 4.2 11', 'M5.1 12.5h5.2', 'M13.6 15.4l2.6 2.6 4.6-6'],
 };
 
@@ -122,6 +126,7 @@ export function openSheet({ title, body, wide = false, onClose }) {
   const prev = document.activeElement;
   const closeBtn = h('button', { class: 'icon-btn', type: 'button', 'aria-label': 'Close', onclick: () => closeLayer() }, icon('close', 22));
   const sheet = h('div', { class: `sheet${wide ? ' is-wide' : ''}`, role: 'dialog', 'aria-modal': 'true', 'aria-label': title },
+    h('div', { class: 'sheet-grip', 'aria-hidden': 'true' }),
     h('div', { class: 'sheet-h' }, h('h2', {}, title), closeBtn),
     h('div', { class: 'sheet-b' }, body));
   const overlay = h('div', { class: 'overlay', onmousedown: (e) => { if (e.target === overlay) closeLayer(); } }, sheet);

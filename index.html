@@ -7,7 +7,7 @@
 <meta name="description" content="A personal task manager: dashboard, board, calendar and list. Tasks with subtasks, priority, a person and files, kept in step between your phone and computer through your own private GitHub repo.">
 <meta name="author" content="Ahmed Alwan">
 <meta name="robots" content="noindex">
-<meta name="theme-color" content="#2A2F30">
+<meta name="theme-color" content="#FFFFFF">
 <meta name="color-scheme" content="light">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; connect-src 'self' https://api.github.com https://api.languagetool.org; object-src 'none'; base-uri 'none'; form-action 'none'">
 <meta name="mobile-web-app-capable" content="yes">
@@ -22,21 +22,24 @@
 <body>
 <div class="app" id="app">
   <aside class="side" id="side" aria-label="Main menu">
-    <div class="side-brand"><i class="side-mark" aria-hidden="true"></i><b>My Tasks</b></div>
+    <div class="side-brand"><svg class="logo" viewBox="0 0 512 512" width="34" height="34" aria-hidden="true"><rect width="512" height="512" rx="112" fill="#CC0000"/><circle cx="256" cy="256" r="132" fill="none" stroke="#FFFFFF" stroke-width="34"/><path d="M196 262l44 44 82-92" fill="none" stroke="#FFFFFF" stroke-width="36" stroke-linecap="round" stroke-linejoin="round"/></svg><span><b>My Tasks</b><small>Work tracker</small></span></div>
     <button type="button" class="btn btn-red side-new" id="side-new"><svg class="ic" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14"/><path d="M5 12h14"/></svg>New task</button>
     <nav class="side-nav" id="side-nav" aria-label="Screens"></nav>
-    <p class="side-foot">Version 2.1</p>
+    <div class="side-sec"><p class="side-h">Accounts</p><nav class="side-accts" id="side-accts" aria-label="Filter by account"></nav></div>
+    <div class="side-foot"><p>Created by <b>Ahmed Alwan</b></p><p class="side-ver">Version 3.0</p></div>
   </aside>
 
   <div class="main" id="main-col">
     <header class="bar">
+      <svg class="logo bar-logo" viewBox="0 0 512 512" width="30" height="30" aria-hidden="true"><rect width="512" height="512" rx="112" fill="#CC0000"/><circle cx="256" cy="256" r="132" fill="none" stroke="#FFFFFF" stroke-width="34"/><path d="M196 262l44 44 82-92" fill="none" stroke="#FFFFFF" stroke-width="36" stroke-linecap="round" stroke-linejoin="round"/></svg>
       <div class="bar-title">
         <h1 id="view-title">My Tasks</h1>
         <p id="today-line"></p>
       </div>
       <button type="button" class="sync" id="sync-btn"><i class="sync-dot"></i><span class="sync-text">Loading</span></button>
-      <button type="button" class="icon-btn" id="search-btn" aria-label="Search">
-        <svg class="ic" viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 4a7 7 0 1 0 0 14a7 7 0 0 0 0-14z"/><path d="M16.2 16.2L21 21"/></svg>
+      <button type="button" class="icon-btn search-btn" id="search-btn" aria-label="Search">
+        <svg class="ic" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 4a7 7 0 1 0 0 14a7 7 0 0 0 0-14z"/><path d="M16.2 16.2L21 21"/></svg>
+        <span class="search-ph">Search tasks</span>
       </button>
       <button type="button" class="icon-btn" id="menu-btn" aria-label="Menu">
         <svg class="ic" viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6.5h16"/><path d="M4 12h16"/><path d="M4 17.5h16"/></svg>
@@ -55,7 +58,8 @@
       <section class="view view-cal" id="view-calendar" aria-label="Calendar" hidden></section>
       <section class="view view-list" id="view-list" aria-label="List" hidden>
         <form class="add" id="add-form" autocomplete="off">
-          <input id="add-input" type="text" dir="auto" placeholder="Add a task" aria-label="Add a task" enterkeyhint="done" maxlength="300">
+          <svg class="ic add-ic" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14"/><path d="M5 12h14"/></svg>
+        <input id="add-input" type="text" dir="auto" placeholder="Add a task" aria-label="Add a task" enterkeyhint="done" maxlength="300">
           <button type="submit">Add</button>
         </form>
         <nav class="tabs" id="tabs" role="tablist" aria-label="Which tasks"></nav>

@@ -7,7 +7,7 @@ import * as store from './store.js';
 import { S } from './store.js';
 import { h, icon, ring, openLayer, closeLayer, layerCount, openSheet, ask, popMenu, toast, copyText, saveBlob, linkify, debounce } from './dom.js';
 import { renderHome, renderBoard, renderCalendar } from './views.js';
-import { avatar, prioChip, dueBadge, progressBit } from './parts.js';
+import { avatar, prioChip, dueBadge, progressBit, statusPill } from './parts.js';
 import * as fix from './correct.js';
 import * as remind from './reminders.js';
 
@@ -150,7 +150,7 @@ function setQuery(text) {
 }
 
 function renderNav() {
-  const btn = ([key, label, ic]) => h('button', { type: 'button', class: `nav-b${ui.nav === key ? ' is-on' : ''}`, 'aria-current': ui.nav === key ? 'page' : null, dataset: { nav: key }, onclick: () => go(key) }, icon(ic, 22), h('span', {}, label));
+  const btn = ([key, label, ic]) => h('button', { type: 'button', class: `nav-b${ui.nav === key ? ' is-on' : ''}`, 'aria-current': ui.nav === key ? 'page' : null, dataset: { nav: key }, onclick: () => go(key) }, h('i', { class: 'nav-ic' }, icon(ic, 22)), h('span', {}, label));
   $('side-nav').replaceChildren(...NAVS.map(btn));
   $('tabbar').replaceChildren(...NAVS.map(btn));
   for (const [key] of NAVS) $(`view-${key}`).hidden = ui.nav !== key;
@@ -195,11 +195,16 @@ function renderChips() {
   const chip = (id, label, color, n) => h('button', { type: 'button', class: `chip${ui.account === id ? ' is-on' : ''}`, 'aria-pressed': ui.account === id ? 'true' : 'false', dataset: { account: id },
     onclick: () => { ui.account = id; saveUi(); renderAll(); } },
     color ? h('i', { class: 'sw', style: { background: color } }) : null, label, n ? h('small', {}, String(n)) : null);
-  const kids = [chip('', 'All accounts')];
-  for (const a of accounts()) kids.push(chip(a.id, a.name, a.color, open.filter((t) => t.account === a.id).length));
+  // The same filter in the side rail on a computer.
+  const item = (id, label, color, n) => h('button', { type: 'button', class: `side-acc${ui.account === id ? ' is-on' : ''}`, 'aria-pressed': ui.account === id ? 'true' : 'false', dataset: { account: id },
+    onclick: () => { ui.account = id; saveUi(); renderAll(); } },
+    color ? h('i', { class: 'sw', style: { background: color } }) : icon('grid', 16), h('span', { dir: 'auto' }, label), n ? h('small', {}, String(n)) : null);
+  const kids = [chip('', 'All accounts')], side = [item('', 'All accounts', '', open.length)];
+  for (const a of accounts()) { const n = open.filter((t) => t.account === a.id).length; kids.push(chip(a.id, a.name, a.color, n)); side.push(item(a.id, a.name, a.color, n)); }
   const none = open.filter((t) => !knownAccount(t)).length;
-  if (none || ui.account === '__none') kids.push(chip('__none', 'No account', '#BEC4C9', none));
+  if (none || ui.account === '__none') { kids.push(chip('__none', 'No account', '#BEC4C9', none)); side.push(item('__none', 'No account', '#BEC4C9', none)); }
   $('acct-chips').replaceChildren(...kids);
+  $('side-accts').replaceChildren(...side);
 }
 
 /* ---------- the list ---------- */
@@ -263,6 +268,8 @@ function renderList() {
   const { secs, empty, showAccount, since, doneDates, offerAll } = sections();
   const kids = [];
   const shown = secs.filter((s) => s.items.length);
+  // On a wide screen the list reads as a table. The head names its columns.
+  if (shown.length) kids.push(h('div', { class: 'thead', 'aria-hidden': 'true' }, ['Task', 'Status', 'Priority', 'Assigned to', 'Due', 'Progress'].map((x) => h('span', {}, x))));
   for (const s of shown) {
     kids.push(h('h2', { class: `sec-h${s.late ? ' is-late' : ''}`, dataset: { sec: s.key } },
       s.color ? h('i', { class: 'sw', style: { background: s.color } }) : null, h('span', { dir: 'auto' }, s.title), h('small', {}, String(s.items.length))));
@@ -286,32 +293,33 @@ function row(t, { showAccount, since, doneDates }) {
   const notes = M.noteCount(t);
   const files = M.taskFiles(t).length;
   const who = (t.assignee || '').trim();
-  const meta = [];
-  if (showAccount && acc) meta.push(h('span', { class: 'tag' }, h('i', { class: 'sw', style: { background: acc.color } }), acc.name));
-  const due = dueBadge(t);
-  if (due) meta.push(due);
-  const pr = done ? null : prioChip(t);
-  if (pr) meta.push(pr);
-  if (doneDates && t.doneAt) meta.push(h('span', {}, `Done ${M.fmtDate(M.ymd(new Date(t.doneAt)))}`));
+  // Small labels under the title. On a wide screen the status, priority, person, date and
+  // progress get columns of their own (see .thead); on a phone they all sit on one line.
+  const tags = [];
+  if (showAccount && acc) tags.push(h('span', { class: 'tag m-acc' }, h('i', { class: 'sw', style: { background: acc.color } }), acc.name));
+  if (doneDates && t.doneAt) tags.push(h('span', { class: 'tag m-done' }, icon('check', 14), `Done ${M.fmtDate(M.ymd(new Date(t.doneAt)))}`));
   if (t.status === 'waiting') {
     const name = (t.waitingOn || '').trim();
     const days = t.statusAt ? Math.max(0, Math.floor((Date.now() - t.statusAt) / 86400000)) : 0;
     const label = since ? (days ? `${days} ${days === 1 ? 'day' : 'days'}` : 'Since today') : (name ? `Waiting on ${name}` : 'Waiting');
-    meta.push(h('span', { class: 'tag' }, icon('clock', 14), label));
+    tags.push(h('span', { class: 'tag m-wait' }, icon('clock', 14), label));
   }
-  const pg = progressBit(t);
-  if (pg) meta.push(pg);
-  if (t.repeat && !done) meta.push(h('span', { class: 'tag', title: M.REPEATS[t.repeat] }, icon('repeat', 14), t.repeat === 'workday' ? 'Workdays' : t.repeat === 'weekly' ? 'Weekly' : 'Monthly'));
-  if (notes) meta.push(h('span', { class: 'tag', title: 'Updates' }, icon('note', 14), String(notes)));
-  if (files) meta.push(h('span', { class: 'tag', title: 'Files' }, icon('clip', 14), String(files)));
-  if (who) meta.push(avatar(who));
+  if (t.repeat && !done) tags.push(h('span', { class: 'tag m-rep', title: M.REPEATS[t.repeat] }, icon('repeat', 14), t.repeat === 'workday' ? 'Workdays' : t.repeat === 'weekly' ? 'Weekly' : 'Monthly'));
+  if (notes) tags.push(h('span', { class: 'tag m-notes', title: 'Updates' }, icon('note', 14), String(notes)));
+  if (files) tags.push(h('span', { class: 'tag m-files', title: 'Files' }, icon('clip', 14), String(files)));
   const snippet = last ? (last.text || (last.files || []).map((f) => f.name).join(', ')).replace(/\s+/g, ' ') : '';
-  return h('div', { class: `row${ui.open === t.id ? ' is-open' : ''}${done ? ' is-done' : ''}`, dataset: { id: t.id }, style: { borderLeftColor: acc ? acc.color : '#BEC4C9' } },
+  return h('div', { class: `row${ui.open === t.id ? ' is-open' : ''}${done ? ' is-done' : ''}`, dataset: { id: t.id } },
     h('button', { type: 'button', class: 'ring-btn', 'aria-label': done ? `Mark not done: ${t.title}` : `Mark done: ${t.title}`, onclick: () => toggleDone(t.id) }, ring(t.status)),
     h('button', { type: 'button', class: 'row-main', onclick: () => openTask(t.id) },
       h('span', { class: 'row-title', dir: 'auto' }, t.title || 'Untitled'),
-      meta.length ? h('span', { class: 'row-meta' }, meta) : null,
-      snippet ? h('span', { class: 'row-last', dir: 'auto' }, h('time', {}, `${M.ago(last.at)}  `), snippet) : null));
+      h('span', { class: 'row-meta' },
+        tags.length ? h('span', { class: 'row-tags' }, tags) : null,
+        h('span', { class: 'c-status' }, statusPill(t)),
+        h('span', { class: 'c-prio' }, done ? null : prioChip(t, { all: true })),
+        h('span', { class: 'c-who' }, who ? [avatar(who), h('span', { class: 'who-n', dir: 'auto' }, who)] : h('span', { class: 'who-n is-me' }, 'Me')),
+        h('span', { class: 'c-due' }, dueBadge(t)),
+        h('span', { class: 'c-pg' }, progressBit(t))),
+      snippet ? h('span', { class: 'row-last', dir: 'auto' }, h('time', {}, M.ago(last.at)), snippet) : null));
 }
 
 // A repeating task that is ticked before its date asks first. Its next copy lands where the
@@ -678,7 +686,7 @@ function buildDetail(t) {
 
   const top = h('div', { class: 'detail-top' },
     h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Back to the list', onclick: () => closeLayer() }, icon(wide() ? 'close' : 'back', 22)),
-    h('span', { class: 'detail-top-t' }, 'Task'),
+    h('span', { class: 'detail-top-t' }),
     h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Task options', onclick: (e) => taskMenu(e.currentTarget) }, icon('more', 22)));
   const body = h('div', { class: 'detail-scroll' },
     h('div', { class: 'd-title-row' }, title, fixTitle), seg,
@@ -699,7 +707,7 @@ function buildDetail(t) {
   col.ondragleave = () => col.classList.remove('is-drop');
   col.ondrop = (e) => { col.classList.remove('is-drop'); if (e.dataTransfer && e.dataTransfer.files.length) { e.preventDefault(); addPending(e.dataTransfer.files); } };
 
-  D = { id, readOnly: false, title, seg, account, due, who, repeat, pseg, assignee, progBar, progText, progNote, range, subsEl, subsCount, saveAssignee, quickRow, notes, comp, pendEl, postBtn, attachBtn, timeline, count, pending: [], posting: false, editing: null, saveTitle, saveNotes, saveWho };
+  D = { id, readOnly: false, crumb: top.querySelector('.detail-top-t'), title, seg, account, due, who, repeat, pseg, assignee, progBar, progText, progNote, range, subsEl, subsCount, saveAssignee, quickRow, notes, comp, pendEl, postBtn, attachBtn, timeline, count, pending: [], posting: false, editing: null, saveTitle, saveNotes, saveWho };
   comp.value = drafts.get(id) || '';
   refreshDetail(true);
   body.scrollTop = 0;
@@ -732,6 +740,8 @@ function refreshDetail(first) {
     D.account.value = knownAccount(t);
   }
   for (const b of D.seg.children) { const on = b.dataset.status === t.status; b.classList.toggle('is-on', on); b.setAttribute('aria-checked', on ? 'true' : 'false'); }
+  const acc = accountById(t.account);
+  D.crumb.replaceChildren(h('i', { class: 'sw', style: { background: acc ? acc.color : '#BEC4C9' } }), h('span', { dir: 'auto' }, acc ? acc.name : 'No account'));
   D.pseg.set(M.prioOf(t));
   const sc = M.subCount(t), pct = M.progressOf(t);
   D.progText.textContent = `${pct}%`;
@@ -1024,7 +1034,7 @@ function openMenu() {
     store.connected() ? item('phone', 'Connect another device', 'Show a code or link for your phone or laptop', openDeviceSheet) : null,
     item('sync', store.connected() ? 'Sync and connection' : 'Connect GitHub', store.connected() ? S.cfg.repo : 'Sync between devices and attach files', store.connected() ? openSyncSheet : () => openSetup()),
     item('note', 'How it works', 'A one-minute guide', openHelp),
-    h('p', { class: 'muted menu-ver' }, 'My Tasks, version 2.1'));
+    h('p', { class: 'menu-ver' }, 'My Tasks 3.0', h('br'), 'Created by ', h('b', {}, 'Ahmed Alwan')));
   openSheet({ title: 'Menu', body });
 }
 
@@ -1085,6 +1095,7 @@ function openSetup(prefill) {
       toast('Connected. Your tasks now sync through GitHub.');
     } catch (err) { msg.textContent = err.message || 'That did not work. Check the repo name and the token.'; go.disabled = false; go.textContent = 'Connect'; }
   } },
+    h('div', { class: 'brand-card' }, logoMark(44), h('div', {}, h('b', {}, 'My Tasks'), h('small', {}, 'Created by Ahmed Alwan'))),
     h('p', {}, 'Your tasks and files are kept in a private GitHub repo of yours. Each device needs a token, which is a key that lets it read and save there.'),
     h('ol', { class: 'steps' },
       h('li', {}, h('b', {}, 'Create the token.'), ' The button opens GitHub with the form filled in.', h('div', { class: 'step-act' }, link)),
@@ -1215,7 +1226,21 @@ function openHelp() {
       li('Report.', 'Menu, Copy week summary gives a text you can paste into an email. Export to Excel gives every task.'),
       li('Sync.', 'Changes save to your private GitHub repo and show on your other devices within about 15 seconds. Without a connection they wait on the device and go up later.'),
       li('Older tasks.', 'Tasks finished more than 30 days ago move to List, Done, Show older finished tasks.'),
-      li('Home Screen.', 'On the phone, use the browser menu to add this page to the Home Screen. It then opens like an app.'))) });
+      li('Home Screen.', 'On the phone, use the browser menu to add this page to the Home Screen. It then opens like an app.')),
+    h('p', { class: 'help-by' }, 'My Tasks 3.0, created by ', h('b', {}, 'Ahmed Alwan'), '.')) });
+}
+
+/* ---------- the app's mark ---------- */
+
+function logoMark(size) {
+  const NS = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(NS, 'svg');
+  for (const [k, v] of Object.entries({ viewBox: '0 0 512 512', width: size, height: size, class: 'logo', 'aria-hidden': 'true' })) svg.setAttribute(k, String(v));
+  const add = (tag, attrs) => { const e = document.createElementNS(NS, tag); for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, String(v)); svg.append(e); };
+  add('rect', { width: 512, height: 512, rx: 112, fill: '#CC0000' });
+  add('circle', { cx: 256, cy: 256, r: 132, fill: 'none', stroke: '#FFFFFF', 'stroke-width': 34 });
+  add('path', { d: 'M196 262l44 44 82-92', fill: 'none', stroke: '#FFFFFF', 'stroke-width': 36, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' });
+  return svg;
 }
 
 /* ---------- drawing everything ---------- */
@@ -1266,7 +1291,7 @@ function start() {
   if ('serviceWorker' in navigator && window.isSecureContext) {
     // The service worker asks which version this page runs, so it can reload pages left on an older one.
     navigator.serviceWorker.addEventListener('message', (e) => {
-      if (e.data && e.data.type === 'version?' && e.ports && e.ports[0]) e.ports[0].postMessage({ v: 3 });
+      if (e.data && e.data.type === 'version?' && e.ports && e.ports[0]) e.ports[0].postMessage({ v: 4 });
       // A tap on a reminder while the app is open: show what is due.
       if (e.data && e.data.type === 'show' && e.data.view === 'today') showDue();
     });

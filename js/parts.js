@@ -1,5 +1,5 @@
-// parts.js: small pieces that every screen shows on a task: the due label,
-// the priority, the person it is assigned to, and how far it is.
+// parts.js: small pieces that every screen shows on a task: the status, the due
+// label, the priority, the person it is assigned to, and how far it is.
 
 import * as M from './model.js';
 import { h, icon } from './dom.js';
@@ -12,20 +12,29 @@ export function initials(name) {
   return (first + second).toUpperCase();
 }
 
-export const avatar = (name) => h('span', { class: 'av', title: `Assigned to ${name}` }, initials(name));
+// Each person keeps one colour, picked from their name, so faces are easy to tell apart.
+const FACES = ['#335A89', '#117072', '#557A2D', '#CA5728', '#43494E', '#243B5E', '#0F545A', '#720F1A'];
+export function faceColor(name) {
+  let n = 0;
+  for (const ch of String(name || '').trim().toLowerCase()) n = (n * 31 + ch.codePointAt(0)) >>> 0;
+  return FACES[n % FACES.length];
+}
+export const avatar = (name) => h('span', { class: 'av', title: `Assigned to ${name}`, style: { background: faceColor(name) } }, initials(name));
 
-// Medium is the normal case and shows nothing, so High stands out.
-export function prioChip(t) {
+export const statusPill = (t) => h('span', { class: `st st-${t.status}` }, h('i', { class: 'st-dot' }), M.STATUS_LABEL[t.status] || 'To do');
+
+// Medium is the normal case. Lists show only High and Low; the table shows all three.
+export function prioChip(t, { all = false } = {}) {
   const p = M.prioOf(t);
   if (p > 0) return h('span', { class: 'pr is-high' }, icon('flag', 13), 'High');
-  if (p < 0) return h('span', { class: 'pr is-low' }, 'Low');
-  return null;
+  if (p < 0) return h('span', { class: 'pr is-low' }, icon('flag', 13), 'Low');
+  return all ? h('span', { class: 'pr is-med' }, icon('flag', 13), 'Medium') : null;
 }
 
 export function dueBadge(t) {
   if (t.status === 'done') return null;
   const d = M.dueInfo(t.due);
-  return d ? h('span', { class: `due is-${d.tone}` }, d.text) : null;
+  return d ? h('span', { class: `due is-${d.tone}` }, icon(d.tone === 'late' ? 'alert' : 'calendar', 13), d.text) : null;
 }
 
 export function progressBit(t) {

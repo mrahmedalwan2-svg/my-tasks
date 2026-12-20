@@ -19,6 +19,10 @@
    Do instead: let `renderView()` clear the other three screens. In tests, switch screen with the `nav()` helper before selecting rows or cards.
 6. **[2026-12-20] A text box sized while hidden gets zero height**
    Do instead: show the task panel first, then build it (`showDetail()` before `buildDetail()`).
+7. **[2026-12-20] Restyling breaks tests that hold on to class names**
+   Do instead: keep every class the tests use (`grep -oE "'\.[a-z0-9-]+" tests/e2e.mjs | sort -u`); add new classes, never rename old ones.
+8. **[2026-12-20] A responsive rule placed before the base rule is lost**
+   Do instead: put each `@media` or `@container` override after the base rule it changes (same specificity, later wins).
 
 ## Shell & Command Reliability
 1. **[2026-12-20] GitHub API writes and the Pages API are refused from this workspace**
@@ -29,6 +33,10 @@
    Do instead: to check a fresh deploy, fetch an address that was not fetched in the last 15 minutes.
 4. **[2026-12-20] Long patch scripts fail silently when a search text matches twice or not at all**
    Do instead: assert the match count is exactly 1 before every replace, and run `node --check` on each changed file.
+5. **[2026-12-20] The shell cannot reach github.io or api.languagetool.org**
+   Do instead: check the live site with WebFetch on a file address not fetched in the last 15 minutes; test the checker against `tests/mock-checkers.mjs`.
+6. **[2026-12-20] Workflow files can be pushed, and Actions runs can be read**
+   Do instead: push `.github/workflows/*` with git; read `/repos/<owner>/<repo>/actions/runs` and `/jobs` with curl (read-only).
 
 ## Domain Behavior Guardrails
 1. **[2026-12-20] Removing lines from the data file does not delete tasks: devices put them back**
@@ -43,6 +51,10 @@
    Do instead: build elements with `h()` and text nodes only. No `innerHTML`. Keep the page policy at `script-src 'self'`.
 6. **[2026-12-20] The look is fixed: red and greys, flat**
    Do instead: use only the colours in `:root` of `css/app.css`. Red stays at full strength and marks one action or what needs attention. No gradients; shadows only under floating layers.
+7. **[2026-12-20] On a computer the account filter is in the side rail**
+   Do instead: in tests pick it with `acctFilter(page, name)` (`.chip:visible, .side-acc:visible`); the chip row is hidden from 960 px.
+8. **[2026-12-20] Reminders come from a scheduled job in the data repo, not from the page**
+   Do instead: change the time in `.github/workflows/reminders.yml` (cron is UTC; the owner is at UTC+4, so 04:30 UTC is 08:30 for him). Keep `reminders/` in this repo as the neutral copy.
 
 ## User Directives
 1. **[2026-12-20] The owner wants a real task manager, not a plain list**
@@ -51,3 +63,9 @@
    Do instead: one clear way to add a task (the red plus), touch targets of 44 px or more, plain words on every button and message.
 3. **[2026-12-20] Several layers of checking on every change**
    Do instead: unit checks, browser checks, code scans, screenshots, then a live check. Say plainly what could not be verified.
+4. **[2026-12-20] The look must match top project tools (Zoho Projects, Teamwork)**
+   Do instead: keep the dark rail, white cards, status pills, coloured avatars and the table list; show "Created by Ahmed Alwan" in the rail, the menu, the help and the setup sheet.
+5. **[2026-12-20] Text correction uses the free checker only, no AI**
+   Do instead: keep `js/correct.js` on LanguageTool alone; do not add a paid or AI option unless asked.
+6. **[2026-12-20] The morning reminder goes out at 08:30 the owner's time (UTC+4)**
+   Do instead: keep the cron at `30 4 * * *` unless the owner asks for another time.

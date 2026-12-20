@@ -7,14 +7,17 @@ import { h, icon, ring, popMenu } from './dom.js';
 import { donut, clipboardArt } from './charts.js';
 import { avatar, prioChip, dueBadge, progressBit } from './parts.js';
 
+// The colours of the four statuses, the same on every screen.
+export const STATUS_COLOR = { todo: '#A8AFB5', doing: '#335A89', waiting: '#F7B500', done: '#119E49' };
+
 const DOW = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 const DAY_NAMES = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 const MONTH_NAMES = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 
-function panel(title, note, body, action) {
+function panel(title, note, body, action, ic) {
   return h('section', { class: 'panel' },
-    h('header', { class: 'panel-h' }, h('h2', {}, title), note ? h('small', {}, note) : null,
+    h('header', { class: 'panel-h' }, ic ? h('span', { class: 'panel-ic' }, icon(ic, 16)) : null, h('h2', {}, title), note ? h('small', {}, note) : null,
       action ? h('button', { type: 'button', class: 'link-btn', onclick: action[1] }, action[0]) : null),
     h('div', { class: 'panel-b' }, body));
 }
@@ -27,15 +30,29 @@ export function renderHome(root, ctx) {
   const t0 = M.today();
   const o = M.overview(tasks, t0);
 
-  const kpi = (key, n, label, caption, run, alert) => h('button', { type: 'button', class: `kpi${alert && n ? ' is-alert' : ''}`, onclick: run, 'aria-label': `${label}: ${n}. ${caption}` },
-    h('span', { class: 'kpi-l' }, label), h('b', { dataset: { stat: key } }, String(n)), h('span', { class: 'kpi-c' }, caption));
+  // A greeting, what stands out today, and a one-word health check.
+  const hour = new Date().getHours();
+  const late = o.overdue, due = o.today;
+  const said = late && due ? `${plural(late, 'task is', 'tasks are')} late and ${due} ${due === 1 ? 'is' : 'are'} due today.`
+    : late ? `${plural(late, 'task is', 'tasks are')} late.`
+      : due ? `${plural(due, 'task is', 'tasks are')} due today.` : 'Nothing is late and nothing is due today.';
+  const health = !late ? ['ok', 'On track'] : late <= 2 ? ['warn', 'Needs attention'] : ['bad', 'Behind'];
+  const hero = h('div', { class: 'hero' },
+    h('div', { class: 'hero-t' }, h('h2', {}, hour < 12 ? 'Good morning' : hour < 17 ? 'Good afternoon' : 'Good evening'), h('p', {}, said)),
+    h('div', { class: 'hero-side' },
+      h('span', { class: `health is-${health[0]}`, title: 'Based on how many tasks are late' }, h('i', {}), health[1]),
+      h('span', { class: 'hero-open' }, h('b', {}, String(o.open)), ` open ${o.open === 1 ? 'task' : 'tasks'}`)));
+
+  const kpi = (key, n, label, caption, ic, run, alert) => h('button', { type: 'button', class: `kpi kpi-${key}${alert && n ? ' is-alert' : ''}`, onclick: run, 'aria-label': `${label}: ${n}. ${caption}` },
+    h('span', { class: 'kpi-top' }, h('span', { class: 'kpi-l' }, label), h('span', { class: 'kpi-ic' }, icon(ic, 17))),
+    h('b', { dataset: { stat: key } }, String(n)), h('span', { class: 'kpi-c' }, caption));
   const waitDays = o.waitingSince ? Math.max(0, Math.floor((Date.now() - o.waitingSince) / 86400000)) : 0;
   const kpis = h('div', { class: 'kpis' },
-    kpi('overdue', o.overdue, 'Overdue', o.overdue ? `Oldest: ${M.fmtDate(o.oldestDue, { weekdayName: false })}` : 'Nothing is late', () => ctx.goList('today', 'overdue'), true),
-    kpi('today', o.today, 'Due today', `${o.open} open in all`, () => ctx.goList('today', 'today')),
-    kpi('doing', o.doing, 'In progress', o.todo ? `${o.todo} not started` : 'Nothing left to start', () => ctx.go('board', { col: 'doing' })),
-    kpi('waiting', o.waiting, 'Waiting', o.waiting ? (waitDays ? `Longest: ${plural(waitDays, 'day', 'days')}` : 'Since today') : 'On nobody', () => ctx.goList('waiting')),
-    kpi('doneweek', o.doneWeek, 'Done this week', 'Since Sunday', () => ctx.goList('done')));
+    kpi('overdue', o.overdue, 'Overdue', o.overdue ? `Oldest: ${M.fmtDate(o.oldestDue, { weekdayName: false })}` : 'Nothing is late', 'alert', () => ctx.goList('today', 'overdue'), true),
+    kpi('today', o.today, 'Due today', `${o.open} open in all`, 'calendar', () => ctx.goList('today', 'today')),
+    kpi('doing', o.doing, 'In progress', o.todo ? `${o.todo} not started` : 'Nothing left to start', 'play', () => ctx.go('board', { col: 'doing' })),
+    kpi('waiting', o.waiting, 'Waiting', o.waiting ? (waitDays ? `Longest: ${plural(waitDays, 'day', 'days')}` : 'Since today') : 'On nobody', 'pause', () => ctx.goList('waiting')),
+    kpi('doneweek', o.doneWeek, 'Done this week', 'Since Sunday', 'check', () => ctx.goList('done')));
 
   // What needs you first: late tasks, then today's.
   const g = M.todayGroups(tasks, t0);
@@ -44,7 +61,7 @@ export function renderHome(root, ctx) {
     need.length
       ? h('div', { class: 'rows' }, need.slice(0, 6).map((t) => ctx.row(t, { showAccount: true })))
       : h('div', { class: 'calm' }, ring('done', 30), h('p', {}, 'Nothing is late and nothing is due today.')),
-    need.length > 6 ? [`See all ${need.length}`, () => ctx.goList('today')] : null);
+    need.length > 6 ? [`See all ${need.length}`, () => ctx.goList('today')] : null, 'alert');
 
   // The next 7 days as columns. Today is the red one.
   const maxDay = Math.max(1, ...o.days.map((d) => d.count));
@@ -60,13 +77,14 @@ export function renderHome(root, ctx) {
 
   // Open tasks by status.
   const parts = [
-    { key: 'todo', label: 'To do', value: o.todo, color: '#A8AFB5' },
-    { key: 'doing', label: 'In progress', value: o.doing, color: '#43494E' },
-    { key: 'waiting', label: 'Waiting', value: o.waiting, color: '#F7B500' },
+    { key: 'todo', label: 'To do', value: o.todo, color: STATUS_COLOR.todo },
+    { key: 'doing', label: 'In progress', value: o.doing, color: STATUS_COLOR.doing },
+    { key: 'waiting', label: 'Waiting', value: o.waiting, color: STATUS_COLOR.waiting },
   ];
   const status = h('div', { class: 'donut-wrap' }, donut(parts, { value: o.open, label: 'open' }),
     h('div', { class: 'legend' }, parts.map((p) => h('button', { type: 'button', class: 'leg', onclick: () => ctx.go('board', { col: p.key }) },
-      h('i', { class: 'sw', style: { background: p.color } }), h('span', {}, p.label), h('b', {}, String(p.value))))));
+      h('i', { class: 'sw', style: { background: p.color } }), h('span', {}, p.label), h('b', {}, String(p.value)),
+      h('small', {}, o.open ? `${Math.round((p.value / o.open) * 100)}%` : '0%')))));
 
   const hbar = (label, sw, r, max, run) => h('button', { type: 'button', class: 'hbar', onclick: run, 'aria-label': `${label}: ${r.open} open${r.late ? `, ${r.late} late` : ''}` },
     h('span', { class: 'hbar-l', dir: 'auto' }, sw ? h('i', { class: 'sw', style: { background: sw } }) : null, label),
@@ -87,7 +105,7 @@ export function renderHome(root, ctx) {
   const people = M.tally(tasks, (x) => (x.assignee || '').trim(), t0).sort((a, b) => (b.key === '') - (a.key === '') || b.open - a.open || a.key.localeCompare(b.key));
   const maxP = Math.max(1, ...people.map((r) => r.open));
   const byPerson = people.some((r) => r.key)
-    ? panel('By person', '', h('div', { class: 'hbars' }, people.map((r) => hbar(r.key || 'Me', '', r, maxP, () => (r.key ? ctx.search(r.key) : ctx.goList('all'))))))
+    ? panel('By person', '', h('div', { class: 'hbars' }, people.map((r) => hbar(r.key || 'Me', '', r, maxP, () => (r.key ? ctx.search(r.key) : ctx.goList('all'))))), null, 'user')
     : null;
 
   // Finished per week, once something has been finished.
@@ -100,12 +118,12 @@ export function renderHome(root, ctx) {
         h('span', { class: 'colc-v' }, w.count ? String(w.count) : ''),
         h('span', { class: 'colc-track' }, h('i', { style: { height: `${Math.round((w.count / maxW) * 100)}%` } })),
         h('span', { class: 'colc-l' }, last ? 'This week' : `${dt.getDate()} ${MONTH_NAMES[dt.getMonth()].slice(0, 3)}`));
-    })))
+    })), null, 'check')
     : null;
 
-  root.replaceChildren(kpis, h('div', { class: 'home-grid' },
-    h('div', { class: 'home-main' }, attention, panel('Next 7 days', dueSoon ? `${dueSoon} due` : 'Nothing due', week), doneWeeks),
-    h('div', { class: 'home-side' }, panel('Open tasks by status', '', status), panel('By account', '', byAccount), byPerson)));
+  root.replaceChildren(hero, kpis, h('div', { class: 'home-grid' },
+    h('div', { class: 'home-main' }, attention, panel('Next 7 days', dueSoon ? `${dueSoon} due` : 'Nothing due', week, null, 'calendar'), doneWeeks),
+    h('div', { class: 'home-side' }, panel('Open tasks by status', '', status, null, 'grid'), panel('By account', '', byAccount, null, 'list'), byPerson)));
 }
 
 function welcome(ctx) {
@@ -160,7 +178,7 @@ function column(key, title, items, ctx) {
     ? h('button', { type: 'button', class: 'bcol-add', onclick: () => ctx.goList('done') }, 'All finished tasks')
     : h('button', { type: 'button', class: 'bcol-add', onclick: () => ctx.newTask({ status: key }) }, icon('plus', 16), 'Add task');
   const col = h('section', { class: 'bcol', dataset: { status: key }, 'aria-label': `${title}: ${items.length}` },
-    h('header', { class: 'bcol-h' }, h('h2', {}, title), h('small', {}, String(items.length))), body, foot);
+    h('header', { class: 'bcol-h' }, h('i', { class: 'bcol-dot', style: { background: STATUS_COLOR[key] } }), h('h2', {}, title), h('small', {}, String(items.length))), body, foot);
   col.addEventListener('dragover', (e) => { if (ctx.drag.id) { e.preventDefault(); e.dataTransfer.dropEffect = 'move'; col.classList.add('is-over'); } });
   col.addEventListener('dragleave', (e) => { if (!col.contains(e.relatedTarget)) col.classList.remove('is-over'); });
   col.addEventListener('drop', (e) => {
@@ -185,12 +203,12 @@ function card(t, ctx) {
   if (notes) meta.push(h('span', { class: 'tag', title: 'Updates' }, icon('note', 14), String(notes)));
   if (files) meta.push(h('span', { class: 'tag', title: 'Files' }, icon('clip', 14), String(files)));
   if (done && t.doneAt) meta.push(h('span', { class: 'tag' }, `Done ${M.fmtDate(M.ymd(new Date(t.doneAt)), { weekdayName: false })}`));
-  const el = h('article', { class: `card${done ? ' is-done' : ''}`, dataset: { id: t.id }, style: { borderLeftColor: acc ? acc.color : '#BEC4C9' } },
+  const el = h('article', { class: `card${done ? ' is-done' : ''}`, dataset: { id: t.id }, style: { '--acc': acc ? acc.color : '#BEC4C9' } },
     h('div', { class: 'card-top' },
       h('button', { type: 'button', class: 'ring-btn', 'aria-label': done ? `Mark not done: ${t.title}` : `Mark done: ${t.title}`, onclick: () => ctx.toggleDone(t.id) }, ring(t.status)),
       h('button', { type: 'button', class: 'card-main', onclick: () => ctx.openTask(t.id) },
         h('span', { class: 'card-title', dir: 'auto' }, t.title || 'Untitled'),
-        acc ? h('span', { class: 'card-acc', dir: 'auto' }, acc.name) : null),
+        acc ? h('span', { class: 'card-acc', dir: 'auto' }, h('i', { class: 'sw', style: { background: acc.color } }), acc.name) : null),
       h('button', { type: 'button', class: 'icon-btn is-sm card-more', 'aria-label': `Move: ${t.title}`, onclick: (e) => moveMenu(e.currentTarget, t, ctx) }, icon('more', 20))),
     meta.length || who ? h('div', { class: 'card-meta' }, meta, who ? avatar(who) : null) : null);
   if (ctx.canDrag()) {

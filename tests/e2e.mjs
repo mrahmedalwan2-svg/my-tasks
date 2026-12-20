@@ -75,6 +75,7 @@ const phone = await device('phone', { viewport: { width: 390, height: 844 }, isM
   userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1' });
 
 const rowOf = (page, title) => page.locator('.row', { has: page.locator('.row-title', { hasText: title }) });
+const acctFilter = (page, name) => page.locator('.chip:visible, .side-acc:visible', { hasText: name });
 const cardOf = (page, title) => page.locator('.card', { has: page.locator('.card-title', { hasText: title }) });
 const remote = () => mock.json('active.json');
 // A damaged "Outlook" file built from a seed. With seed 22 the reader never finishes on it.
@@ -413,14 +414,14 @@ await step('accounts: add one, rename it, file a task under it, filter by it', a
   await openTask(laptop.page, 'Check the month-end invoices');
   await laptop.page.selectOption('#f-account', { label: 'North field' });
   await closeTask(laptop.page);
-  await laptop.page.locator('.chip', { hasText: 'North field' }).click();
+  await acctFilter(laptop.page, 'North field').click();
   await until(async () => (await laptop.page.locator('.row').count()) === 1 && (await rowOf(laptop.page, 'Check the month-end invoices').count()) === 1, 'filter shows only that account');
   await add(laptop.page, 'New task while filtered');
   await synced(laptop.page);
   const acc = remote().settings.accounts.find((a) => a.name === 'North field');
   assert(remoteTask('New task while filtered').account === acc.id, 'a task added under a filter takes that account');
   await until(() => phone.page.locator('.chip', { hasText: 'North field' }).count(), 'account reaches the phone');
-  await laptop.page.locator('.chip', { hasText: 'All accounts' }).click();
+  await acctFilter(laptop.page, 'All accounts').click();
 });
 
 await step('new task sheet on the phone: name, account, date, priority and person are saved', async () => {
@@ -510,7 +511,7 @@ await step('dashboard: the numbers match the data, the charts are drawn, and a t
   await nav(laptop.page, 'home');
   await laptop.page.locator('.hbar', { hasText: 'North field' }).click();
   await until(async () => (await laptop.page.locator('.chip.is-on').textContent()).includes('North field') && (await laptop.page.locator('.tab.is-on').getAttribute('data-view')) === 'all', 'an account bar filters the list');
-  await laptop.page.locator('.chip', { hasText: 'All accounts' }).click();
+  await acctFilter(laptop.page, 'All accounts').click();
   await nav(laptop.page, 'home');
   await laptop.page.locator('.hbar', { hasText: 'Omar' }).click();
   await until(() => laptop.page.locator('.sec-h', { hasText: 'Results for "Omar"' }).count(), 'a person bar searches for that person');
@@ -1192,7 +1193,7 @@ await step('after one visit the app opens with no connection at all', async () =
   const page = await ctx.newPage();
   await page.goto(mock.siteUrl);
   await page.evaluate(() => navigator.serviceWorker.ready);
-  await until(() => page.evaluate(async () => { const c = await caches.open('my-tasks-v3'); const urls = (await c.keys()).map((r) => r.url); return urls.length >= 23 && ['js/correct.js', 'js/reminders.js', 'icons/badge-96.png'].every((f) => urls.some((u) => u.endsWith(f))); }), 'app files saved for offline use, the new ones included');
+  await until(() => page.evaluate(async () => { const c = await caches.open('my-tasks-v4'); const urls = (await c.keys()).map((r) => r.url); return urls.length >= 23 && ['js/correct.js', 'js/reminders.js', 'icons/badge-96.png'].every((f) => urls.some((u) => u.endsWith(f))); }), 'app files saved for offline use, the new ones included');
   await page.locator('.setup .btn', { hasText: 'Not now' }).click();
   await until(async () => !(await page.locator('.overlay').count()), 'sheet closed');
   await nav(page, 'list');
