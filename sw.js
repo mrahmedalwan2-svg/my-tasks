@@ -1,13 +1,15 @@
-// sw.js: lets the app open when there is no connection.
+// sw.js: lets the app open when there is no connection, and shows reminders.
 // It always tries the network first, so you get the newest version whenever you
 // are online, and falls back to the copy saved from your last visit when you are not.
 // It only handles this app's own files. Requests to GitHub are left alone.
+// A reminder arrives here from the job in your data repo, also while the app is closed.
 
-const CACHE = 'my-tasks-v2';
+const CACHE = 'my-tasks-v3';
+const PAGE_VERSION = 3;   // pages answer with their own number: see start() in js/app.js
 const APP_FILES = ['./', 'index.html', 'css/app.css', 'manifest.webmanifest',
-  'js/app.js', 'js/views.js', 'js/parts.js', 'js/charts.js', 'js/model.js', 'js/store.js', 'js/github.js', 'js/dom.js', 'js/qr.js', 'js/mail.js', 'js/mail-read.js', 'js/mail-worker.js',
+  'js/app.js', 'js/views.js', 'js/parts.js', 'js/charts.js', 'js/model.js', 'js/store.js', 'js/github.js', 'js/dom.js', 'js/qr.js', 'js/mail.js', 'js/mail-read.js', 'js/mail-worker.js', 'js/correct.js', 'js/reminders.js',
   'js/vendor/qrcode.js', 'js/vendor/msgreader.js', 'js/vendor/postal-mime.js',
-  'icons/favicon.svg', 'icons/icon-192.png', 'icons/apple-touch-icon.png'];
+  'icons/favicon.svg', 'icons/icon-192.png', 'icons/apple-touch-icon.png', 'icons/badge-96.png'];
 
 self.addEventListener('install', (event) => {
   event.waitUntil((async () => {
@@ -30,7 +32,7 @@ function isCurrent(page) {
   return new Promise((resolve) => {
     const ch = new MessageChannel();
     const t = setTimeout(() => resolve(false), 1500);
-    ch.port1.onmessage = (e) => { clearTimeout(t); resolve(!!(e.data && e.data.v >= 2)); };
+    ch.port1.onmessage = (e) => { clearTimeout(t); resolve(!!(e.data && e.data.v >= PAGE_VERSION)); };
     try { page.postMessage({ type: 'version?' }, [ch.port2]); } catch (e) { clearTimeout(t); resolve(true); }
   });
 }
@@ -53,5 +55,39 @@ self.addEventListener('fetch', (event) => {
       if (req.mode === 'navigate') { const page = await caches.match(scope, { ignoreSearch: true }) || await caches.match(scope + 'index.html'); if (page) return page; }
       throw e;
     }
+  })());
+});
+
+/* ---------- reminders ---------- */
+
+// The job sends { title, body, tag, url }. Whatever arrives, something is shown:
+// browsers expect a visible notification for every message.
+self.addEventListener('push', (event) => {
+  let d = {};
+  try { d = event.data ? event.data.json() : {}; } catch (e) { try { d = { body: event.data.text() }; } catch (e2) { d = {}; } }
+  if (!d || typeof d !== 'object') d = {};
+  const title = typeof d.title === 'string' && d.title ? d.title.slice(0, 120) : 'My Tasks';
+  const body = typeof d.body === 'string' ? d.body.slice(0, 600) : '';
+  event.waitUntil(self.registration.showNotification(title, {
+    body,
+    tag: typeof d.tag === 'string' && d.tag ? d.tag.slice(0, 60) : 'my-tasks',
+    renotify: true,
+    icon: 'icons/icon-192.png',
+    badge: 'icons/badge-96.png',
+  }));
+});
+
+// A tap opens the app on today's tasks: the open page if there is one, else a new one.
+// It always opens this app's own address, never one that came with the message.
+self.addEventListener('notificationclick', (event) => {
+  event.notification.close();
+  event.waitUntil((async () => {
+    const scope = self.registration.scope;
+    const pages = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+    const page = pages.find((p) => p.url.startsWith(scope));
+    if (page) {
+      try { await page.focus(); page.postMessage({ type: 'show', view: 'today' }); return; } catch (e) { /* open a new one */ }
+    }
+    await self.clients.openWindow(`${scope}#today`);
   })());
 });

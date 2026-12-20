@@ -8,6 +8,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { startMock } from './mock-github.mjs';
+import { startCheckers } from './mock-checkers.mjs';
 
 const require = createRequire(process.env.NPM_TOOLS || '/opt/npm-tools/');
 const { chromium } = require('playwright');
@@ -36,17 +37,34 @@ async function until(fn, msg = '', timeout = 9000) {
 
 const REPO = 'tester/my-tasks-data', TOKEN = 'github_pat_TESTTOKEN';
 const mock = await startMock({ repo: REPO, token: TOKEN });
+const checkers = await startCheckers();
+const ORIGIN = new URL(mock.siteUrl).origin;
 const browser = await chromium.launch({ executablePath: process.env.CHROME || '/usr/bin/google-chrome', args: ['--no-sandbox', '--no-proxy-server'], env: { ...process.env, LC_ALL: 'C.UTF-8', LANG: 'C.UTF-8' } });
 
 const problems = [];
 async function device(name, opts) {
   const ctx = await browser.newContext({ bypassCSP: true, acceptDownloads: true, ...opts });
-  await ctx.addInitScript(([api]) => {
-    localStorage.setItem('mytasks.api', api); localStorage.setItem('mytasks.poll', '600');
+  await ctx.addInitScript(([api, fixApi]) => {
+    localStorage.setItem('mytasks.api', api); localStorage.setItem('mytasks.poll', '600'); localStorage.setItem('mytasks.correct.api', fixApi);
+    // A headless browser has no notification service to register with. This stands in for it:
+    // it hands out an address, remembers it across reloads, and notes what the app asked for.
+    if (window.PushManager) {
+      const read = () => { try { return JSON.parse(localStorage.getItem('__push')); } catch (e) { return null; } };
+      const wrap = (rec) => rec && ({ endpoint: rec.endpoint, options: { applicationServerKey: Uint8Array.from(atob(rec.key), (c) => c.charCodeAt(0)).buffer },
+        toJSON() { return { endpoint: rec.endpoint, expirationTime: null, keys: { p256dh: 'BTESTp256dh', auth: 'TESTauth' } }; },
+        async unsubscribe() { localStorage.removeItem('__push'); localStorage.setItem('__pushOff', String(Number(localStorage.getItem('__pushOff') || 0) + 1)); return true; } });
+      PushManager.prototype.getSubscription = async function () { return wrap(read()); };
+      PushManager.prototype.subscribe = async function (opts) {
+        const bytes = new Uint8Array(opts.applicationServerKey.buffer || opts.applicationServerKey);
+        const rec = { endpoint: `https://push.example.test/send/${Math.random().toString(36).slice(2)}`, key: btoa(String.fromCharCode(...bytes)), visible: opts.userVisibleOnly === true, keyBytes: bytes.length };
+        localStorage.setItem('__push', JSON.stringify(rec));
+        return wrap(rec);
+      };
+    }
     // The older checks start in the list, on its Today tab. The dashboard, board and calendar have their own checks further down.
     if (!localStorage.getItem('mytasks.ui')) localStorage.setItem('mytasks.ui', JSON.stringify({ nav: 'list', view: 'today' }));
     try { Object.defineProperty(navigator, 'clipboard', { value: { writeText: async (t) => { window.__clip = t; } }, configurable: true }); } catch (e) { /* keep the real one */ }
-  }, [mock.apiUrl]);
+  }, [mock.apiUrl, checkers.url]);
   const page = await ctx.newPage();
   page.on('pageerror', (e) => problems.push(`${name} page error: ${e.message}`));
   page.on('console', (m) => { if (m.type() === 'error' && !/Failed to load resource|net::ERR_|status of 4\d\d|status of 5\d\d/.test(m.text())) problems.push(`${name} console: ${m.text()}`); });
@@ -585,6 +603,271 @@ await step('calendar: a day lists what is due; a task added from a day gets that
   await view(laptop.page, 'all'); await view(phone.page, 'all');
 });
 
+
+/* ---------- Correct ---------- */
+
+const sheetTitle = (page, text) => until(() => page.locator('.sheet-h h2', { hasText: text }).count(), `sheet "${text}"`);
+const noSheet = (page) => until(async () => !(await page.locator('.overlay').count()), 'sheet closed');
+const toastSays = (page, text) => until(() => page.locator('.toast', { hasText: text }).count(), `message "${text}"`);
+const checks = () => checkers.state.log.filter((x) => x.path === '/v2/check');
+
+await step('Correct: the first use says where the text goes; every change is marked and one can be taken back; names and codes stay', async () => {
+  const p = laptop.page;
+  const typed = 'Recieved teh reprot from Sara for batch AB-1200x , is it "final" ?';
+  await view(p, 'all');
+  await add(p, 'Chase the lab results');
+  await openTask(p, 'Chase the lab results');
+  const comp = p.locator('.composer .comp-text');
+  await comp.fill(typed);
+  await p.locator('.composer .fix-btn').click();
+  await sheetTitle(p, 'Check this text online?');
+  assert(checkers.state.log.length === 0, 'nothing is sent before you agree');
+  await shot(p, '29-laptop-correct-ask');
+  await p.locator('.sheet .btn-main').click();
+  await sheetTitle(p, 'Corrected text');
+  const sent = checks();
+  assert(sent.length === 1 && sent[0].text === typed, 'the text of the box is what was sent');
+  assert(JSON.stringify(sent[0].fields) === '["language","text"]' && sent[0].language === 'en-US', 'only the text and its language go out: ' + JSON.stringify(sent[0].fields));
+  assert(!sent[0].auth && !sent[0].cookie && /x-www-form-urlencoded/.test(sent[0].type), 'no token or cookie goes with it');
+  assert((await p.locator('.fix-box').textContent()) === 'Received the report from Sara for batch AB-1200x, is it "final"?', 'corrected text: ' + await p.locator('.fix-box').textContent());
+  assert((await p.locator('.fix-ch').count()) === 5 && (await p.locator('.fix-ch.is-on').count()) === 5, 'five changes are marked');
+  assert((await p.locator('.fix-hint').textContent()).startsWith('5 changes'), 'the count is said');
+  const link = p.locator('.fix-by a');
+  assert((await link.getAttribute('href')) === 'https://languagetool.org' && !/nofollow/.test(await link.getAttribute('rel') || ''), 'the checker is named with a link');
+  await shot(p, '30-laptop-corrected');
+  await p.locator('.fix-ch').nth(1).click();                       // keep my own "teh"
+  assert((await p.locator('.fix-ch').nth(1).textContent()) === 'teh' && (await p.locator('.fix-ch.is-off').count()) === 1, 'a tap takes one change back');
+  assert((await p.locator('.fix-hint').textContent()).startsWith('4 of 5 changes'), 'the count follows');
+  await p.locator('.fix-ch').nth(1).press('Enter');                // and the keyboard switches it on again
+  assert((await p.locator('.fix-ch.is-on').count()) === 5, 'Enter switches a change as well');
+  await p.locator('.fix-ch').nth(1).click();
+  await p.click('#fix-use');
+  await noSheet(p);
+  assert((await comp.inputValue()) === 'Received teh report from Sara for batch AB-1200x, is it "final"?', 'the box holds the corrected text, with my own word kept: ' + await comp.inputValue());
+  await p.locator('.toast button', { hasText: 'Undo' }).click();
+  assert((await comp.inputValue()) === typed, 'Undo brings my text back');
+  // The second time there is no question, and Keep mine changes nothing.
+  await p.locator('.composer .fix-btn').click();
+  await sheetTitle(p, 'Corrected text');
+  await p.click('#fix-keep');
+  await noSheet(p);
+  assert((await comp.inputValue()) === typed && checks().length === 2, 'Keep mine leaves the box alone');
+  await comp.fill('');
+});
+
+await step('Correct: a title and notes are saved once corrected; an update can be corrected while it is edited; nothing to fix says so', async () => {
+  const p = laptop.page;
+  await p.locator('.d-title').fill('Chase teh lab results befor Friday');
+  await p.locator('.d-title-row .fix-btn').click();
+  await sheetTitle(p, 'Corrected text');
+  await p.click('#fix-use');
+  await until(() => remoteTask('Chase the lab results before Friday'), 'the corrected title reaches GitHub');
+  await p.fill('#f-notes', 'Wating for the sampels.\nAsk again tommorow.');
+  await p.locator('.field-notes .fix-btn').click();
+  await sheetTitle(p, 'Corrected text');
+  await p.click('#fix-use');
+  await until(() => remoteTask('Chase the lab results before Friday').notes === 'Waiting for the samples.\nAsk again tomorrow.', 'the corrected notes reach GitHub, line break kept');
+  const comp = p.locator('.composer .comp-text');
+  await comp.fill('The clinet called');
+  await p.locator('.comp-row .btn-main').click();
+  await until(() => Object.values(remoteTask('Chase the lab results before Friday').updates).some((u) => u.text === 'The clinet called'), 'the update is saved as typed');
+  await p.locator('.tl .icon-btn').first().click();
+  await p.locator('.menu-item', { hasText: 'Edit text' }).click();
+  await p.locator('.tl-edit .fix-btn').click();
+  await sheetTitle(p, 'Corrected text');
+  await p.click('#fix-use');
+  await noSheet(p);
+  assert((await p.locator('.tl-edit .comp-text').inputValue()) === 'The client called', 'the edit box holds the corrected update');
+  await p.locator('.tl-edit .btn-main').click();
+  await until(() => Object.values(remoteTask('Chase the lab results before Friday').updates).some((u) => u.text === 'The client called'), 'the corrected update reaches GitHub');
+  const before = checks().length;
+  await comp.fill('All good here.');
+  await p.locator('.composer .fix-btn').click();
+  await toastSays(p, 'found nothing to correct');
+  await comp.fill('   ');
+  await p.locator('.composer .fix-btn').click();
+  await toastSays(p, 'Write something first');
+  assert(checks().length === before + 1, 'an empty box is not sent');
+  await comp.fill('');
+});
+
+await step('Correct: a busy, broken or unreachable checker is explained and the text is left alone', async () => {
+  const p = laptop.page;
+  const comp = p.locator('.composer .comp-text');
+  await comp.fill('teh pumpp is late');
+  for (const [mode, says] of [[{ busy: true }, 'The checker is busy'], [{ busy: false, broke: true }, 'could not read'], [{ broke: false, down: true }, 'could not be reached']]) {
+    Object.assign(checkers.state.mode, mode);
+    await p.locator('.composer .fix-btn').click();
+    await toastSays(p, says);
+    assert((await comp.inputValue()) === 'teh pumpp is late' && !(await p.locator('.overlay').count()), `text untouched when ${says}`);
+    await until(async () => !(await p.locator('.composer .fix-btn').isDisabled()), 'the button comes back');
+  }
+  Object.assign(checkers.state.mode, { busy: false, broke: false, down: false });
+  // The text changes while the checker is still thinking: the answer is not used.
+  checkers.state.mode.slow = 700;
+  await p.locator('.composer .fix-btn').click();
+  await comp.fill('teh pumpp is late and I kept typing');
+  await toastSays(p, 'changed while it was being checked');
+  checkers.state.mode.slow = 0;
+  assert((await comp.inputValue()) === 'teh pumpp is late and I kept typing', 'what I typed meanwhile is kept');
+  await comp.fill('');
+  await closeTask(p);
+});
+
+await step('Correct on the phone: a new task name is fixed before it is added', async () => {
+  const p = phone.page;
+  await nav(p, 'list');
+  await p.click('#fab');
+  await sheetTitle(p, 'New task');
+  await p.fill('#nt-title', 'Send teh reprot to the clinet');
+  await p.locator('.nt .fix-btn').click();
+  await sheetTitle(p, 'Check this text online?');                  // this device has not been asked yet
+  await p.locator('.sheet .btn-main').last().click();
+  await sheetTitle(p, 'Corrected text');
+  await shot(p, '31-phone-corrected');
+  await p.click('#fix-use');
+  await until(async () => (await p.locator('.overlay').count()) === 1, 'back on the new task sheet');
+  assert((await p.inputValue('#nt-title')) === 'Send the report to the client', 'the name is corrected in the sheet');
+  await p.locator('.nt button[type=submit]').click();
+  await until(() => remoteTask('Send the report to the client'), 'the task is added with the corrected name');
+  await synced(p);
+});
+
+/* ---------- reminders ---------- */
+
+const PUSH_KEY = crypto.createECDH('prime256v1').generateKeys('base64url');          // shaped like the real public key: 65 bytes
+const JOB = "name: Due reminders\non:\n  schedule:\n    - cron: '30 4 * * *'\n  push:\n    branches: [main]\n    paths: ['push/subs/**']\n";
+const subFiles = () => [...mock.state.files.keys()].filter((k) => k.startsWith('push/subs/') && k.endsWith('.json'));
+
+await step('reminders: a device without the job or without permission is told why; turning on saves this device\'s address in the data repo', async () => {
+  const p = laptop.page, ph = phone.page;
+  const { localClock } = await import('../js/reminders.js');
+  const clock = localClock({ hour: 4, min: 30 });                     // 04:30 UTC on this computer's clock
+  await laptop.ctx.grantPermissions(['notifications'], { origin: ORIGIN });
+  const open = async (page) => { await page.click('#menu-btn'); await page.locator('.menu-row', { hasText: 'Reminders' }).click(); await sheetTitle(page, 'Reminders'); };
+
+  // No reminder job in the data repo yet.
+  await open(p);
+  assert((await p.locator('.rem-state').textContent()) === 'Reminders are off on this computer.', 'off to begin with');
+  assert(/^Every morning, this computer/.test(await p.locator('.rem p').nth(1).textContent()), 'no time is claimed while the job is not there');
+  await p.click('#rem-btn');
+  await until(async () => /no reminder job yet/.test(await p.locator('.rem .form-msg').textContent()), 'the missing job is explained');
+  assert(subFiles().length === 0 && !(await p.evaluate(() => localStorage.getItem('__push'))), 'nothing was registered');
+  await p.locator('.sheet-h .icon-btn').click();
+  await noSheet(p);
+
+  mock.write('push/public-key.txt', `${PUSH_KEY}\n`);
+  mock.write('.github/workflows/reminders.yml', JOB);
+
+  // The phone has not allowed notifications.
+  await open(ph);
+  await until(async () => (await ph.locator('.rem p').nth(1).textContent()).startsWith(`Every morning at ${clock}, this phone`), 'the time comes from the job file: ' + clock);
+  await ph.click('#rem-btn');
+  await until(async () => /Notifications are blocked for this page/.test(await ph.locator('.rem .form-msg').textContent()), 'a blocked permission is explained');
+  assert(subFiles().length === 0, 'no address is saved without permission');
+  await shot(ph, '33-phone-reminders-blocked');
+  await ph.locator('.sheet-h .icon-btn').click();
+  await noSheet(ph);
+
+  // The laptop allows them.
+  await open(p);
+  await p.click('#rem-btn');
+  await until(async () => /A test notification should reach this computer/.test(await p.locator('.rem-ok').textContent()), 'turned on');
+  assert((await p.locator('.rem-state').textContent()) === 'Reminders are on for this computer.' && (await p.locator('#rem-btn').textContent()) === 'Turn off on this device', 'the sheet shows it is on');
+  await shot(p, '34-laptop-reminders-on');
+  const asked = await p.evaluate(() => JSON.parse(localStorage.getItem('__push')));
+  assert(asked.visible === true && asked.keyBytes === 65, 'the browser was given the repo\'s public key and promised visible notifications');
+  assert(subFiles().length === 1 && /^push\/subs\/d[a-z0-9]+\.json$/.test(subFiles()[0]), 'one file for this device: ' + subFiles());
+  const rec = mock.json(subFiles()[0]);
+  assert(rec.endpoint === asked.endpoint && rec.keys.p256dh === 'BTESTp256dh' && rec.keys.auth === 'TESTauth' && rec.device === 'computer' && !Number.isNaN(Date.parse(rec.createdAt)), 'the file holds the address, its keys and the kind of device');
+  assert(JSON.stringify(Object.keys(rec).sort()) === '["createdAt","device","endpoint","keys"]', 'and nothing else, no token: ' + Object.keys(rec));
+  await p.locator('.sheet-h .icon-btn').click();
+  await noSheet(p);
+  await p.click('#menu-btn');
+  assert(/On for this computer/.test(await p.locator('.menu-row', { hasText: 'Reminders' }).textContent()), 'the menu shows reminders are on');
+  await p.locator('.sheet-h .icon-btn').click();
+  await noSheet(p);
+});
+
+await step('reminders: the service worker shows what the job sends, and a tap leads to today\'s tasks', async () => {
+  const p = laptop.page;
+  await p.evaluate(() => navigator.serviceWorker.ready);
+  const cdp = await laptop.ctx.newCDPSession(p);
+  const regs = [];
+  cdp.on('ServiceWorker.workerRegistrationUpdated', (e) => regs.push(...e.registrations));
+  await cdp.send('ServiceWorker.enable');
+  const reg = await until(() => regs.find((r) => r.scopeURL === mock.siteUrl && !r.isDeleted), 'the app\'s service worker');
+  const shown = () => p.evaluate(async () => (await (await navigator.serviceWorker.ready).getNotifications()).map((n) => ({ title: n.title, body: n.body, tag: n.tag, icon: n.icon })));
+  const deliver = (data) => cdp.send('ServiceWorker.deliverPushMessage', { origin: ORIGIN, registrationId: reg.registrationId, data });
+  await deliver(JSON.stringify({ title: 'My Tasks: 2 due today, 1 late', body: 'Today: Send the report\nToday: Call the lab\nLate: Order the parts', tag: 'due-2026-12-21', url: 'https://elsewhere.example/' }));
+  const first = await until(async () => (await shown()).find((n) => n.tag === 'due-2026-12-21'), 'the reminder is shown as a notification');
+  assert(first.title === 'My Tasks: 2 due today, 1 late' && first.body.split('\n').length === 3 && first.icon.endsWith('/my-tasks/icons/icon-192.png'), 'title, lines and the app icon: ' + JSON.stringify(first));
+  await deliver('plain words, not the usual shape');
+  await until(async () => (await shown()).find((n) => n.title === 'My Tasks' && n.body === 'plain words, not the usual shape'), 'an odd message still shows something');
+  await deliver(JSON.stringify({ title: 7, body: { a: 1 }, tag: 'x'.repeat(500) }));
+  await until(async () => (await shown()).find((n) => n.title === 'My Tasks' && n.body === '' && n.tag.length === 60), 'wrong kinds of values are replaced by safe ones');
+  await cdp.detach();
+
+  // What a tap does to an open page: it gets the word to show today's tasks, for every account.
+  await nav(p, 'board');
+  const sw = laptop.ctx.serviceWorkers().find((w) => w.url().endsWith('/my-tasks/sw.js'));
+  assert(sw, 'the service worker is running');
+  await sw.evaluate(async () => { for (const c of await self.clients.matchAll({ type: 'window', includeUncontrolled: true })) c.postMessage({ type: 'show', view: 'today' }); });
+  await until(() => p.evaluate(() => !document.getElementById('view-list').hidden && document.querySelector('.tab.is-on').dataset.view === 'today'), 'the open page jumps to Today');
+  // And what it does when the app was closed: it opens the app with #today.
+  const onToday = (page) => page.evaluate(() => !document.getElementById('view-list').hidden && document.querySelector('.tab.is-on').dataset.view === 'today' && !location.hash);
+  await nav(p, 'home');
+  const fresh = await laptop.ctx.newPage();
+  await fresh.goto(`${mock.siteUrl}#today`);
+  await until(() => onToday(fresh), 'a closed app opens on Today, and the mark leaves the address');
+  await fresh.close();
+  // The same address typed into a tab where the app is already open.
+  await nav(p, 'calendar');
+  await p.goto(`${mock.siteUrl}#today`);
+  await until(() => onToday(p), 'an open tab follows the link too');
+  await synced(p);
+});
+
+await step('reminders: a changed address is saved again on the next visit; turning off removes the file; a browser without notifications says so', async () => {
+  const p = laptop.page;
+  const file = subFiles()[0];
+  const old = mock.json(file).endpoint;
+  // Nothing changed: a visit does not write the file again.
+  const commits = mock.state.commits;
+  await sleep(6500);
+  assert(mock.state.commits === commits && mock.json(file).endpoint === old, 'an unchanged address is left alone');
+  // The browser hands out a new address (it may do that at any time).
+  await p.evaluate(() => { const r = JSON.parse(localStorage.getItem('__push')); r.endpoint = 'https://push.example.test/send/renewed'; localStorage.setItem('__push', JSON.stringify(r)); });
+  await p.reload();
+  await until(() => mock.json(file) && mock.json(file).endpoint === 'https://push.example.test/send/renewed', 'the new address replaces the old one in the same file', 15000);
+  assert(subFiles().length === 1, 'still one file for this device');
+  // Turn off.
+  await p.click('#menu-btn');
+  await p.locator('.menu-row', { hasText: 'Reminders' }).click();
+  await sheetTitle(p, 'Reminders');
+  await p.click('#rem-btn');
+  await until(async () => /gets no more reminders/.test(await p.locator('.rem-ok').textContent()), 'turned off');
+  await until(() => subFiles().length === 0, 'the file is removed from the data repo');
+  assert((await p.evaluate(() => [localStorage.getItem('__push'), localStorage.getItem('__pushOff')])).join() === ',1', 'the browser stopped listening');
+  assert((await p.locator('.rem-state').textContent()) === 'Reminders are off on this computer.', 'the sheet shows it is off');
+  await p.locator('.sheet-h .icon-btn').click();
+  await noSheet(p);
+  await synced(p);
+
+  // A browser with no notification support.
+  const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, bypassCSP: true });
+  await ctx.addInitScript(() => { delete window.PushManager; });
+  const page = await ctx.newPage();
+  await page.goto(mock.siteUrl);
+  await page.locator('.setup .btn', { hasText: 'Not now' }).click();
+  await noSheet(page);
+  await page.click('#menu-btn');
+  await page.locator('.menu-row', { hasText: 'Reminders' }).click();
+  await until(async () => (await page.locator('.rem-state').textContent()) === 'This browser cannot receive notifications.', 'no support is said plainly');
+  assert(await page.locator('#rem-btn').isHidden(), 'and no button is offered');
+  await ctx.close();
+});
+
 await step('data saved by a newer version of the app is not written over', async () => {
   await view(laptop.page, 'all');
   await synced(laptop.page);
@@ -772,8 +1055,9 @@ await step('disconnect removes the token and the local copy from the device', as
   await phone.page.locator('.sheet .btn-danger', { hasText: 'Disconnect' }).click();
   await phone.page.locator('.sheet .btn-danger', { hasText: 'Disconnect' }).last().click();
   await until(() => phone.page.locator('.sheet-h h2', { hasText: 'Connect to GitHub' }).count(), 'back to the setup sheet');
-  const left = await phone.page.evaluate(() => ({ cfg: localStorage.getItem('mytasks.cfg'), data: localStorage.getItem('mytasks.data') }));
+  const left = await phone.page.evaluate(() => ({ cfg: localStorage.getItem('mytasks.cfg'), data: localStorage.getItem('mytasks.data'), fix: localStorage.getItem('mytasks.correct') }));
   assert(left.cfg === null && left.data === null, 'nothing left on the device');
+  assert(left.fix === null, 'the checker choice is removed too: ' + left.fix);
   assert(remoteTask('Check the month-end invoices'), 'data on GitHub untouched');
 });
 
@@ -821,6 +1105,9 @@ await step('with the page security policy on: loads clean, works on the device a
     return el.querySelector('.mail-subject').textContent;
   });
   assert(subject === 'Policy check', 'the background email reader runs under the policy');
+  const policy = await page.locator('meta[http-equiv="Content-Security-Policy"]').getAttribute('content');
+  assert(/connect-src 'self' https:\/\/api\.github\.com https:\/\/api\.languagetool\.org;/.test(policy), 'the page may talk to GitHub and the free checker only: ' + policy);
+  assert(/script-src 'self';/.test(policy) && !/unsafe-eval/.test(policy), 'scripts still come from the app only');
   assert(errs.length === 0, 'console errors: ' + errs.join(' | '));
   await ctx.close();
 });
@@ -905,7 +1192,7 @@ await step('after one visit the app opens with no connection at all', async () =
   const page = await ctx.newPage();
   await page.goto(mock.siteUrl);
   await page.evaluate(() => navigator.serviceWorker.ready);
-  await until(() => page.evaluate(async () => { const c = await caches.open('my-tasks-v2'); return (await c.keys()).length >= 20; }), 'app files saved for offline use');
+  await until(() => page.evaluate(async () => { const c = await caches.open('my-tasks-v3'); const urls = (await c.keys()).map((r) => r.url); return urls.length >= 23 && ['js/correct.js', 'js/reminders.js', 'icons/badge-96.png'].every((f) => urls.some((u) => u.endsWith(f))); }), 'app files saved for offline use, the new ones included');
   await page.locator('.setup .btn', { hasText: 'Not now' }).click();
   await until(async () => !(await page.locator('.overlay').count()), 'sheet closed');
   await nav(page, 'list');
@@ -974,5 +1261,5 @@ if (problems.length) { console.log('Page problems:\n  ' + [...new Set(problems)]
 const calls = mock.state.log;
 console.log(`API calls: ${calls.length} (304s: ${calls.filter((c) => c.status === 304).length}, PUTs: ${calls.filter((c) => c.method === 'PUT').length}, commits: ${mock.state.commits})`);
 console.log('Screens saved in ' + SHOTS);
-await browser.close(); mock.close();
+await browser.close(); mock.close(); checkers.close();
 process.exit(failed || problems.length ? 1 : 0);

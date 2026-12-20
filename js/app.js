@@ -8,6 +8,8 @@ import { S } from './store.js';
 import { h, icon, ring, openLayer, closeLayer, layerCount, openSheet, ask, popMenu, toast, copyText, saveBlob, linkify, debounce } from './dom.js';
 import { renderHome, renderBoard, renderCalendar } from './views.js';
 import { avatar, prioChip, dueBadge, progressBit } from './parts.js';
+import * as fix from './correct.js';
+import * as remind from './reminders.js';
 
 const $ = (id) => document.getElementById(id);
 const UI_KEY = 'mytasks.ui';
@@ -117,6 +119,8 @@ function goList(view, sec) {
   const el = sec ? document.querySelector(`[data-sec="${sec}"]`) : null;
   if (el) el.scrollIntoView({ block: 'start' }); else scrollTop();
 }
+// Where a reminder leads: today's list, for every account.
+function showDue() { ui.account = ''; goList('today'); }
 function goCalendar(date) {
   clearSearch();
   ui.nav = 'calendar'; ui.navBack = null; ui.cal.cursor = date; ui.cal.sel = date;
@@ -425,7 +429,7 @@ function olderBlock() {
 
 /* ---------- a new task ---------- */
 
-const field = (label, control, forId) => h('div', { class: 'field' }, h('label', { for: forId }, label), control);
+const field = (label, control, forId, action) => h('div', { class: 'field' }, action ? h('div', { class: 'field-top' }, h('label', { for: forId }, label), action) : h('label', { for: forId }, label), control);
 
 // Three buttons: High, Medium, Low.
 function prioSeg(onPick) {
@@ -470,7 +474,7 @@ function openNewTask(pre = {}) {
     closeLayer();
     toast('Task added', { action: 'Open', onAction: () => openTask(id) });
   } },
-    field('Task', title, 'nt-title'),
+    field('Task', title, 'nt-title', correctBtn(() => title, { kind: 'link' })),
     h('div', { class: 'fields' }, field('Account', account, 'nt-account'), field('Assigned to', who, 'nt-who')),
     field('Due', due, 'nt-due'), quickRow,
     h('div', { class: 'field field-prio' }, h('span', { class: 'lbl' }, 'Priority'), pseg.seg),
@@ -481,6 +485,89 @@ function openNewTask(pre = {}) {
   $('people-list').replaceChildren(...people().map((n) => h('option', { value: n })));
   openSheet({ title: pre.status && pre.status !== 'todo' ? `New task in ${M.STATUS_LABEL[pre.status]}` : 'New task', body: form });
   title.focus();
+}
+
+/* ---------- correct the text in a box ---------- */
+
+// Words the checker leaves alone: the names of your accounts and people.
+const keepWords = () => fix.keepList([...accounts().map((a) => a.name), ...people()]);
+
+// A Correct button for one text box. kind: 'button' (with a label), 'link' (small, beside a field label) or 'icon'.
+function correctBtn(getEl, { kind = 'button', label = 'Correct', after } = {}) {
+  const text = kind === 'icon' ? null : h('span', {}, label);
+  const btn = h('button', { type: 'button', class: `${kind === 'icon' ? 'icon-btn' : kind === 'link' ? 'link-btn' : 'btn'} fix-btn`, title: 'Correct spelling and grammar', 'aria-label': kind === 'icon' ? label : null },
+    kind === 'link' ? null : icon('spell', kind === 'icon' ? 22 : 18), text);
+  btn.addEventListener('click', async () => {
+    if (btn.disabled) return;
+    btn.disabled = true;
+    if (text) text.textContent = 'Checking';
+    try { await correctField(getEl(), after); }
+    finally { btn.disabled = false; if (text) text.textContent = label; }
+  });
+  return btn;
+}
+
+function putText(el, value, after) {
+  el.value = value;
+  el.dispatchEvent(new Event('input', { bubbles: true }));
+  if (after) after();
+}
+
+async function correctField(el, after) {
+  const original = el.value;
+  if (!original.trim()) { toast('Write something first, then press Correct.'); return; }
+  if (!fix.agreed()) {
+    const yes = await ask({ title: 'Check this text online?', text: 'Correct sends the text of this box to LanguageTool, a free online checker for spelling and grammar. You see every change before it is used. Nothing else is sent.', ok: 'Check the text' });
+    if (!yes) return;
+    fix.agree();
+  }
+  let fixed;
+  try { fixed = await fix.correct(original, { keep: keepWords() }); }
+  catch (e) { toast(e.message || 'The text could not be checked.', { tone: 'bad', ms: 8000 }); return; }
+  if (!el.isConnected) return;
+  if (el.value !== original) { toast('The text changed while it was being checked. Press Correct again.'); return; }
+  const parts = fix.diff(original, fixed);
+  if (!fix.changeCount(parts)) { toast('The checker found nothing to correct.'); return; }
+  openCorrection(el, original, parts, after);
+}
+
+// Shows the corrected text with every change marked. A tap on a change takes it back.
+function openCorrection(el, original, parts, after) {
+  const box = h('div', { class: 'fix-box', dir: 'auto' });
+  const hint = h('p', { class: 'muted fix-hint' });
+  const say = (p) => {
+    const from = p.from.trim(), to = p.to.trim();
+    if (!p.on) return to ? `Your own words are kept: ${from || 'nothing here'}. Press to use the correction: ${to}.` : `Your own words are kept: ${from}. Press to remove them.`;
+    if (!to) return `Removed: ${from}. Press to keep it.`;
+    if (!from) return `Added: ${to}. Press to leave it out.`;
+    return `Changed ${from} to ${to}. Press to keep your own.`;
+  };
+  const draw = () => {
+    box.replaceChildren(...parts.map((p) => {
+      if (p.same !== undefined) return document.createTextNode(p.same);
+      const shown = p.on ? (p.to.trim() ? p.to : p.from) : (p.from.trim() ? p.from : p.to);
+      const cut = p.on ? !p.to.trim() : !p.from.trim();
+      const flip = () => { p.on = !p.on; draw(); const again = box.querySelector(`[data-i="${parts.indexOf(p)}"]`); if (again) again.focus(); };
+      return h('span', { class: `fix-ch ${p.on ? 'is-on' : 'is-off'}${cut ? ' is-cut' : ''}`, role: 'button', tabindex: '0', 'aria-pressed': p.on ? 'true' : 'false', 'aria-label': say(p), dataset: { i: String(parts.indexOf(p)) },
+        onclick: flip, onkeydown: (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); flip(); } } }, shown);
+    }));
+    const all = fix.changeCount(parts), used = parts.filter((p) => p.same === undefined && p.on).length;
+    hint.textContent = used === all ? `${all} ${all === 1 ? 'change' : 'changes'}, marked in the text. Tap one to keep your own words.` : `${used} of ${all} ${all === 1 ? 'change' : 'changes'} will be used. Tap a marked word to switch it.`;
+  };
+  const use = () => {
+    const out = fix.joined(parts);
+    closeLayer();
+    if (!el.isConnected) return;
+    if (el.value !== original) { toast('The text changed meanwhile. Press Correct again.'); return; }
+    if (out === original) return;
+    putText(el, out, after);
+    toast('Text corrected', { action: 'Undo', onAction: () => { if (el.isConnected && el.value === out) putText(el, original, after); } });
+  };
+  const by = h('p', { class: 'muted fix-by' }, 'Checked by ', h('a', { href: 'https://languagetool.org', target: '_blank', rel: 'noopener' }, 'LanguageTool'), ', a free online checker.');
+  const body = h('div', { class: 'fix' }, box, hint, by,
+    h('div', { class: 'btn-row' }, h('button', { type: 'button', class: 'btn', id: 'fix-keep', onclick: () => closeLayer() }, 'Keep mine'), h('button', { type: 'button', class: 'btn btn-main', id: 'fix-use', onclick: use }, 'Use this')));
+  draw();
+  openSheet({ title: 'Corrected text', body });
 }
 
 /* ---------- the task page ---------- */
@@ -562,7 +649,7 @@ function buildDetail(t) {
   const comp = h('textarea', { class: 'comp-text', rows: 2, dir: 'auto', 'aria-label': 'New update', placeholder: 'Write an update: what happened, what is next' });
   const pendEl = h('div', { class: 'pending' });
   const postBtn = h('button', { type: 'button', class: 'btn btn-main', onclick: postUpdate }, 'Add update');
-  const attachBtn = h('button', { type: 'button', class: 'btn', onclick: () => $('file-input').click() }, icon('clip', 18), 'Attach');
+  const attachBtn = h('button', { type: 'button', class: 'btn btn-attach', 'aria-label': 'Attach a file', onclick: () => $('file-input').click() }, icon('clip', 18), h('span', {}, 'Attach'));
   const timeline = h('div', { class: 'timeline' });
   const count = h('small', {});
 
@@ -584,23 +671,27 @@ function buildDetail(t) {
   comp.addEventListener('input', () => { autosize(comp); drafts.set(id, comp.value); });
   comp.addEventListener('keydown', (e) => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); postUpdate(); } });
   comp.addEventListener('paste', (e) => { const files = e.clipboardData && e.clipboardData.files; if (files && files.length) { e.preventDefault(); addPending(files); } });
+  // Correct: for the title, the notes and the update being written. Each one saves straight after a correction.
+  const fixTitle = correctBtn(() => title, { kind: 'icon', label: 'Correct the title', after: () => { autosize(title); saveTitle.flush(); } });
+  const fixNotes = correctBtn(() => notes, { kind: 'link', after: () => { autosize(notes); saveNotes.flush(); } });
+  const fixComp = correctBtn(() => comp, { after: () => { autosize(comp); drafts.set(id, comp.value); } });
 
   const top = h('div', { class: 'detail-top' },
     h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Back to the list', onclick: () => closeLayer() }, icon(wide() ? 'close' : 'back', 22)),
     h('span', { class: 'detail-top-t' }, 'Task'),
     h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Task options', onclick: (e) => taskMenu(e.currentTarget) }, icon('more', 22)));
   const body = h('div', { class: 'detail-scroll' },
-    title, seg,
+    h('div', { class: 'd-title-row' }, title, fixTitle), seg,
     h('div', { class: 'field field-prio' }, h('span', { class: 'lbl' }, 'Priority'), pseg.seg),
     h('div', { class: 'fields' }, field('Account', account, 'f-account'), field('Assigned to', assignee, 'f-assignee'), field('Due', due, 'f-due'), field('Repeat', repeat, 'f-repeat')),
     quickRow,
     h('div', { class: 'field field-who' }, h('label', { for: 'f-who' }, 'Waiting on'), who),
     h('section', { class: 'prog' }, h('div', { class: 'sec-t' }, h('h2', {}, 'Progress'), progText), h('div', { class: 'prog-bar' }, progBar), range, progNote),
     h('section', { class: 'subsec' }, h('div', { class: 'sec-t' }, h('h2', {}, 'Subtasks'), subsCount), subsEl, subForm),
-    h('div', { class: 'field field-notes' }, h('label', { for: 'f-notes' }, 'Notes'), notes),
+    h('div', { class: 'field field-notes' }, h('div', { class: 'field-top' }, h('label', { for: 'f-notes' }, 'Notes'), fixNotes), notes),
     h('section', { class: 'updates' },
       h('h2', {}, 'Updates', count),
-      h('div', { class: 'composer' }, comp, pendEl, h('div', { class: 'comp-row' }, attachBtn, postBtn)),
+      h('div', { class: 'composer' }, comp, pendEl, h('div', { class: 'comp-row' }, h('div', { class: 'comp-left' }, attachBtn, fixComp), postBtn)),
       timeline));
   const col = $('detail-col');
   col.replaceChildren(top, body);
@@ -832,7 +923,10 @@ function editUpdate(taskId, updateId) {
     if (save && v !== (u.text || '')) store.mutate((d, now) => { M.editUpdate(d.tasks[taskId], updateId, v, now); });
     else refreshDetail();
   };
-  const box = h('div', { class: 'tl-edit' }, ta, h('div', { class: 'comp-row' }, h('button', { type: 'button', class: 'btn', onclick: () => finish(false) }, 'Cancel'), h('button', { type: 'button', class: 'btn btn-main', onclick: () => finish(true) }, 'Save')));
+  ta.addEventListener('input', () => autosize(ta));
+  const box = h('div', { class: 'tl-edit' }, ta, h('div', { class: 'comp-row' },
+    h('div', { class: 'comp-left' }, h('button', { type: 'button', class: 'btn', onclick: () => finish(false) }, 'Cancel'), correctBtn(() => ta, { after: () => autosize(ta) })),
+    h('button', { type: 'button', class: 'btn btn-main', onclick: () => finish(true) }, 'Save')));
   const old = art.querySelector('.tl-text');
   if (old) old.replaceWith(box); else art.querySelector('.tl-head').after(box);
   autosize(ta); ta.focus();
@@ -923,13 +1017,14 @@ function openMenu() {
   const item = (ic, label, hint, run) => h('button', { type: 'button', class: 'menu-row', onclick: () => { closeLayer(); setTimeout(run, 60); } }, icon(ic, 20), h('span', {}, h('b', {}, label), h('small', {}, hint)), icon('right', 16));
   const body = h('div', { class: 'menu-list' },
     item('list', 'Accounts', 'Rename, add or reorder your accounts', openAccounts),
+    item('bell', 'Reminders', remind.isOn() ? `On for this ${store.device()}` : 'A notification when tasks are due or late', openReminders),
     item('copy', 'Copy week summary', 'Done, in progress, waiting and overdue, by account', async () => { if (await copyText(M.weekText(S.data))) toast('Week summary copied. Paste it into an email.'); }),
     item('download', 'Export to Excel', 'All tasks as a .csv file that Excel opens', () => saveBlob(new Blob([M.toCSV(S.data)], { type: 'text/csv' }), `my-tasks-${M.today()}.csv`)),
     item('download', 'Download a backup', 'Everything as one .json file', () => saveBlob(new Blob([store.backupText()], { type: 'application/json' }), `my-tasks-backup-${M.today()}.json`)),
     store.connected() ? item('phone', 'Connect another device', 'Show a code or link for your phone or laptop', openDeviceSheet) : null,
     item('sync', store.connected() ? 'Sync and connection' : 'Connect GitHub', store.connected() ? S.cfg.repo : 'Sync between devices and attach files', store.connected() ? openSyncSheet : () => openSetup()),
     item('note', 'How it works', 'A one-minute guide', openHelp),
-    h('p', { class: 'muted menu-ver' }, 'My Tasks, version 2.0'));
+    h('p', { class: 'muted menu-ver' }, 'My Tasks, version 2.1'));
   openSheet({ title: 'Menu', body });
 }
 
@@ -1043,9 +1138,65 @@ function openSyncSheet() {
       store.connected() ? h('button', { type: 'button', class: 'btn btn-main', onclick: async () => { await store.syncNow(); closeLayer(); toast(S.state === 'idle' ? 'Synced' : 'Could not sync yet'); } }, icon('sync', 18), 'Sync now') : null,
       h('button', { type: 'button', class: 'btn', onclick: () => { closeLayer(); setTimeout(() => openSetup(), 60); } }, store.connected() ? 'Use a new token' : 'Connect'),
       store.connected() ? h('button', { type: 'button', class: 'btn btn-danger', onclick: async () => {
-        if (await ask({ title: 'Disconnect this device?', text: 'The token and the copy of your tasks are removed from this browser. Everything stays on GitHub and on your other devices.', ok: 'Disconnect', danger: true })) store.disconnect(true);
+        if (!(await ask({ title: 'Disconnect this device?', text: 'The token and the copy of your tasks are removed from this browser, and reminders stop on this device. Everything stays on GitHub and on your other devices.', ok: 'Disconnect', danger: true }))) return;
+        try { await remind.turnOff(); } catch (e) { /* the device is disconnected all the same */ }
+        fix.forgetAll();
+        store.disconnect(true);
       } }, 'Disconnect this device') : null));
   openSheet({ title: 'Sync and connection', body });
+}
+
+/* ---------- reminders ---------- */
+
+function openReminders() {
+  const kind = store.device();
+  const state = h('p', { class: 'rem-state' });
+  const what = h('p', {});
+  const done = h('p', { class: 'rem-ok', role: 'status' });
+  const msg = h('p', { class: 'form-msg', role: 'alert' });
+  const btn = h('button', { type: 'button', class: 'btn btn-main', id: 'rem-btn' });
+  const more = h('p', { class: 'muted' });
+  let time = remind.knownTime();
+  const draw = () => {
+    const on = remind.isOn();
+    state.className = `rem-state${on ? ' is-on' : ''}`;
+    btn.hidden = false;
+    if (!remind.supported()) {
+      state.replaceChildren(icon('bell', 20), 'This browser cannot receive notifications.');
+      what.textContent = 'On an iPhone or iPad, add this page to the Home Screen and open it from there. On a computer, use Chrome, Edge or Firefox.';
+      more.textContent = '';
+      btn.hidden = true;
+      return;
+    }
+    if (!store.connected()) {
+      state.replaceChildren(icon('bell', 20), 'Connect GitHub first.');
+      what.textContent = 'Reminders are sent from your private data repo, so this device has to be connected to it.';
+      more.textContent = '';
+      btn.textContent = 'Connect';
+      return;
+    }
+    state.replaceChildren(icon(on ? 'check' : 'bell', 20), on ? `Reminders are on for this ${kind}.` : `Reminders are off on this ${kind}.`);
+    what.textContent = `Every morning${time ? ` at ${time}` : ''}, this ${kind} gets a notification with what is due today and what is late. A day with nothing due stays quiet.`;
+    more.textContent = 'Turn reminders on once on every device that should get them. They are sent from your data repo, so the app does not have to be open.';
+    btn.textContent = on ? 'Turn off on this device' : 'Turn on reminders';
+    btn.className = on ? 'btn' : 'btn btn-main';
+  };
+  btn.addEventListener('click', async () => {
+    if (!store.connected()) { closeLayer(); setTimeout(() => openSetup(), 60); return; }
+    const turningOn = !remind.isOn();
+    msg.textContent = ''; done.textContent = '';
+    btn.disabled = true;
+    btn.textContent = turningOn ? 'Turning on' : 'Turning off';
+    try {
+      if (turningOn) { await remind.turnOn(); done.textContent = `Done. A test notification should reach this ${kind} within a minute or two.`; }
+      else { await remind.turnOff(); done.textContent = `This ${kind} gets no more reminders.`; }
+    } catch (e) { msg.textContent = e.message || 'That did not work. Try again.'; }
+    btn.disabled = false;
+    draw();
+  });
+  openSheet({ title: 'Reminders', body: h('div', { class: 'rem' }, state, what, done, msg, h('div', { class: 'btn-row is-left' }, btn), more) });
+  draw();
+  if (store.connected()) remind.dailyTime().then((t) => { if (t && t !== time) { time = t; draw(); } });
 }
 
 function openHelp() {
@@ -1059,6 +1210,8 @@ function openHelp() {
       li('List.', 'Today, All, Waiting and Done. Type in the box at the top for a quick task.'),
       li('Task page.', 'Tap a task to open it. Add subtasks and tick them, and the progress bar fills by itself. Write updates and attach emails, Word files, PDFs or photos up to 25 MB each.'),
       li('Finish.', 'Tap the circle. A repeating task then adds its next copy, and asks first if you tick a copy before its date.'),
+      li('Correct.', 'Press Correct beside a title, the notes or an update to fix spelling and grammar. Every change is marked, and a tap on one keeps your own words.'),
+      li('Reminders.', 'Menu, Reminders turns on a morning notification on this device with what is due today and what is late. Turn it on once on each device.'),
       li('Report.', 'Menu, Copy week summary gives a text you can paste into an email. Export to Excel gives every task.'),
       li('Sync.', 'Changes save to your private GitHub repo and show on your other devices within about 15 seconds. Without a connection they wait on the device and go up later.'),
       li('Older tasks.', 'Tasks finished more than 30 days ago move to List, Done, Show older finished tasks.'),
@@ -1100,11 +1253,23 @@ function start() {
   renderEmptyDetail();
   wire();
   renderAll();
+  // Opened from a reminder: start on what is due.
+  const fromReminder = () => { if (location.hash !== '#today') return; try { history.replaceState(null, '', location.pathname + location.search); } catch (e) { /* stays in the address */ } showDue(); };
+  fromReminder();
+  // The same two kinds of link, opened in a tab where the app is already running.
+  window.addEventListener('hashchange', () => {
+    if (/[#&]setup=/.test(location.hash)) { if (store.takeSetupLink()) handleSetupLink(); } else fromReminder();
+  });
   if (S.pendingSetup) handleSetupLink();
   else if (!S.cfg && !M.hasContent(S.data)) openSetup();
+  if (store.connected()) setTimeout(() => remind.refresh(), 5000);
   if ('serviceWorker' in navigator && window.isSecureContext) {
     // The service worker asks which version this page runs, so it can reload pages left on an older one.
-    navigator.serviceWorker.addEventListener('message', (e) => { if (e.data && e.data.type === 'version?' && e.ports && e.ports[0]) e.ports[0].postMessage({ v: 2 }); });
+    navigator.serviceWorker.addEventListener('message', (e) => {
+      if (e.data && e.data.type === 'version?' && e.ports && e.ports[0]) e.ports[0].postMessage({ v: 3 });
+      // A tap on a reminder while the app is open: show what is due.
+      if (e.data && e.data.type === 'show' && e.data.view === 'today') showDue();
+    });
     navigator.serviceWorker.register('sw.js').catch(() => {});
   }
 }

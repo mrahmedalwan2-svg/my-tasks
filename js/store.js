@@ -124,7 +124,7 @@ export function syncNow() {
   return syncWaiting;
 }
 
-function device() { return /Android|iPhone|iPad|Mobile/i.test(navigator.userAgent) ? 'phone' : 'computer'; }
+export function device() { return /Android|iPhone|iPad|Mobile/i.test(navigator.userAgent) ? 'phone' : 'computer'; }
 
 async function doSync() {
   if (!client) return;
@@ -289,6 +289,8 @@ export function setupLink() {
   if (!S.cfg) return '';
   return `${location.origin}${location.pathname}#setup=${b64url(JSON.stringify({ r: S.cfg.repo, t: S.cfg.token }))}`;
 }
+// A setup link opened in a tab where the app is already running: take it in now.
+export function takeSetupLink() { readSetupLink(); return S.pendingSetup; }
 function readSetupLink() {
   const m = /[#&]setup=([A-Za-z0-9_-]+)/.exec(location.hash || '');
   if (!m) return;
@@ -377,6 +379,29 @@ export function deleteUpdate(taskId, updateId) {
   const files = u.files || [];
   mutate((d, now) => { M.removeUpdate(d.tasks[taskId], updateId, now); });
   deleteFiles(files);
+}
+
+/* ---------- small text files beside the tasks (used by reminders) ---------- */
+
+// The text of a file in the data repo, or null if it is not there.
+export async function readText(path) {
+  if (!client) throw new Error('Connect to GitHub first.');
+  const r = await client.getFile(path, null, 'object');
+  return r.status === 200 ? { text: r.text, sha: r.sha } : null;
+}
+export async function writeText(path, text, message) {
+  if (!client) throw new Error('Connect to GitHub first.');
+  return enqueue(() => withRetry(async () => {
+    const cur = await client.getFile(path, null, 'object');
+    return client.putFile(path, b64FromText(text), cur.status === 200 ? cur.sha : null, message);
+  }));
+}
+export async function removePath(path, message) {
+  if (!client) return;
+  await enqueue(() => withRetry(async () => {
+    const cur = await client.getFile(path, null, 'object');
+    if (cur.status === 200) await client.deleteFile(path, cur.sha, message);
+  }));
 }
 
 /* ---------- old finished tasks move to monthly archive files ---------- */

@@ -15,6 +15,8 @@ The app is only these files. Your tasks are not in this repo. They are saved in 
 - Write updates. Each one is stamped with the time. Attach files up to 25 MB each.
 - A repeating task adds its next copy when you finish it, and asks first if you tick a copy before its date.
 - Attached Outlook `.msg` and `.eml` emails open as readable text, on the phone too. They are read in the background with a time limit, so a damaged file cannot freeze the page.
+- **Correct.** A button beside the task title, the notes and the update box fixes spelling and grammar. It shows the corrected text with every change marked, and a tap on a change keeps your own words. See "Text correction" below.
+- **Reminders.** A notification on the phone and the computer in the morning, with what is due today and what is late. See "Reminders" below.
 - Copy a week summary as text, or export every task to a `.csv` file for Excel.
 - A change on one device shows on the others in about 15 seconds. With no connection, changes wait on the device and go up later.
 - Tasks finished more than 30 days ago move to monthly archive files, so the main file stays small.
@@ -29,6 +31,18 @@ The app is only these files. Your tasks are not in this repo. They are saved in 
 
 On an iPhone, an app added to the Home Screen keeps its own storage. Connect it by copying the link from Connect another device in Safari and pasting it into the token box of the Home Screen app.
 
+## Text correction
+
+Correct sends the text of one box to [LanguageTool](https://languagetool.org), a free online checker, and shows the result before anything changes. The checker finds spelling and grammar mistakes by rule, and the app applies its first suggestion for each one. Nothing else is sent, and nothing is sent until you press the button. The first time, the app says where the text goes and asks.
+
+The app leaves alone what a spelling checker cannot know: codes with a digit, short forms in capitals, names in mid-sentence, and the words in your account and people names. It keeps plain typing (no curly quotes or long dashes).
+
+## Reminders
+
+A web page cannot notify you while it is closed. The reminder is sent by a small scheduled job that runs in your data repo, and the app only tells the job which devices want it. Menu, Reminders, Turn on does that for the device in your hand. Turn it on once on each device.
+
+The job, its setup steps and what it sends are in [`reminders/`](reminders/README.md).
+
 ## Where things are kept
 
 | What | Where |
@@ -37,8 +51,9 @@ On an iPhone, an app added to the Home Screen keeps its own storage. Connect it 
 | Attached files | `files/<task id>/` in the data repo |
 | Tasks finished over 30 days ago | `archive/YYYY-MM.json` in the data repo |
 | The token, and a copy of the tasks for working offline | This browser's storage, on each device |
+| The devices that get reminders, and the reminder keys | `push/` in the data repo |
 
-The token can open the data repo and nothing else in the account. Menu, Sync and connection, **Disconnect this device** removes the token and the local copy from a device. To cut off a lost device, delete its token on GitHub under Settings, Developer settings, Personal access tokens.
+The token can open the data repo and nothing else in the account. Menu, Sync and connection, **Disconnect this device** removes the token and the local copy from a device, and stops its reminders. To cut off a lost device, delete its token on GitHub under Settings, Developer settings, Personal access tokens.
 
 Every save is a commit in the data repo, so its history is also a backup.
 
@@ -59,10 +74,13 @@ The data file carries a version number. An app that is older than the data does 
 | `js/app.js`, `js/dom.js` | The frame, the list, the task page, sheets and menus |
 | `js/views.js`, `js/charts.js`, `js/parts.js` | The dashboard, the board and the calendar, their drawings, and the small labels on a task |
 | `js/mail.js`, `js/mail-worker.js`, `js/mail-read.js` | Email preview. The file is read in a background worker. Loaded only when used |
+| `js/correct.js` | Text correction: asking the checker, which words to leave alone, and the list of changes |
+| `js/reminders.js` | Turns reminders on and off for this device |
 | `js/qr.js` | The connect code. Loaded only when used |
 | `js/vendor/` | Three open-source libraries, with their licences |
-| `sw.js`, `manifest.webmanifest`, `icons/` | Opening without a connection, and adding to a phone's Home Screen |
-| `tests/` | Checks for the data rules and for the whole app |
+| `sw.js`, `manifest.webmanifest`, `icons/` | Opening without a connection, showing a reminder, and adding to a phone's Home Screen |
+| `reminders/` | The reminder job for the data repo, with its guide |
+| `tests/` | Checks for the data rules, the correction rules, the reminder job and the whole app |
 
 There is no build step. The page loads the files as they are.
 
@@ -77,8 +95,10 @@ git push origin main main:gh-pages
 ## Checks
 
 ```
-node tests/model.test.mjs     # the data rules
-node tests/e2e.mjs            # the whole app as a laptop and a phone, against a stand-in for GitHub
+node tests/model.test.mjs       # the data rules
+node tests/correct.test.mjs     # the correction rules and the reminder time
+node tests/reminders.test.mjs   # the reminder job, against a stand-in for the notification library
+node tests/e2e.mjs              # the whole app as a laptop and a phone, against stand-ins for GitHub and the checker
 ```
 
-The second one needs Playwright and Chrome. Set `NPM_TOOLS` to a folder that has `node_modules/playwright` and `node_modules/sharp`, and `CHROME` to the Chrome program, if they are not in the default places. To include real Outlook `.msg` files in the email check, set `MSG_SAMPLES` to the `test` folder of a copy of the msgreader project (github.com/HiraokaHyperTools/msgreader).
+The last one needs Playwright and Chrome. Set `NPM_TOOLS` to a folder that has `node_modules/playwright` and `node_modules/sharp`, and `CHROME` to the Chrome program, if they are not in the default places. To include real Outlook `.msg` files in the email check, set `MSG_SAMPLES` to the `test` folder of a copy of the msgreader project (github.com/HiraokaHyperTools/msgreader).

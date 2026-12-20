@@ -1,0 +1,70 @@
+name: Due reminders
+
+# Sends a notification to the devices that turned reminders on in the My Tasks app.
+# - Every morning: what is due today and what is late. A day with nothing due stays quiet.
+# - When a device turns reminders on: a short message to that device, so you can see it works.
+#
+# Before you use it, set three things below:
+#   1. the cron line: minute and hour of the daily run, in UTC
+#   2. REMIND_TZ: your time zone, so "today" means your day
+#   3. APP_URL: the address of your copy of the app
+# GitHub can start a scheduled job some minutes late when it is busy.
+
+on:
+  schedule:
+    - cron: '30 6 * * *'
+  push:
+    branches: [main]
+    paths: ['push/subs/**']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: reminders
+  cancel-in-progress: false
+
+env:
+  REMIND_TZ: Etc/UTC
+  APP_URL: https://YOUR-NAME.github.io/my-tasks/
+
+jobs:
+  send:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Get the data
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          git init -q .
+          git remote add origin "https://x-access-token:${TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          git fetch -q --depth 2 origin "${GITHUB_SHA}"
+          git checkout -q FETCH_HEAD
+
+      - name: Install the sender
+        run: npm install --no-save --no-package-lock --no-audit --no-fund web-push@3
+
+      - name: Send
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          MODE=daily
+          CHANGED=""
+          if [ "$EVENT" = "push" ]; then
+            MODE=welcome
+            CHANGED="$(git diff --name-only --diff-filter=AM HEAD~1 HEAD -- push/subs 2>/dev/null || true)"
+          fi
+          CHANGED="$CHANGED" node .github/reminders/send.mjs "$MODE"
+
+      - name: Forget devices that no longer take notifications
+        if: always()
+        run: |
+          if [ -n "$(git status --porcelain -- push/subs)" ]; then
+            git config user.name "My Tasks reminders"
+            git config user.email "reminders@users.noreply.github.com"
+            git add -A push/subs
+            git commit -q -m "Reminders: remove devices that turned notifications off"
+            git push -q origin HEAD:main || echo "The removal could not be recorded this time. It is tried again on the next run."
+          fi
