@@ -8,7 +8,7 @@
 
 ## Execution & Validation (Highest Priority)
 1. **[2026-12-20] Nothing is pushed on untested code**
-   Do instead: run `node tests/model.test.mjs`, then `node tests/e2e.mjs` (set `MSG_SAMPLES`; allow about 3 minutes, use a timeout of 570 s or more). Push only on zero failures and no "Page problems" line.
+   Do instead: while iterating, rerun only the steps you touched with `E2E_ONLY="first visit,adding tasks saves,the phone connects,accounts:,<your step>"`; before pushing, run `node tests/model.test.mjs`, `node tests/smart.test.mjs`, then the full `node tests/e2e.mjs` (set `MSG_SAMPLES`; allow about 3 minutes, use a timeout of 570 s or more). Push only on zero failures and no "Page problems" line.
 2. **[2026-12-20] The live site is the `gh-pages` branch, not `main`**
    Do instead: `git push origin main main:gh-pages`, wait about 70 s, then fetch `index.html` or a file not fetched before to confirm. The bare site address can come back as a stored copy.
 3. **[2026-12-20] An older open page can drop details that a newer version saved**
@@ -37,6 +37,8 @@
    Do instead: check the live site with WebFetch on a file address not fetched in the last 15 minutes; test the checker against `tests/mock-checkers.mjs`.
 6. **[2026-12-20] Workflow files can be pushed, and Actions runs can be read**
    Do instead: push `.github/workflows/*` with git; read `/repos/<owner>/<repo>/actions/runs` and `/jobs` with curl (read-only).
+7. **[2026-12-20] Touch swipes: setPointerCapture cancels itself, and test fingers must stay on screen**
+   Do instead: rely on the implicit touch capture (no `setPointerCapture`, no `lostpointercapture` handler); in tests send `Input.dispatchTouchEvent` from a point that keeps the whole move inside the viewport, after `scrollIntoView({ block: 'center' })`.
 
 ## Domain Behavior Guardrails
 1. **[2026-12-20] Removing lines from the data file does not delete tasks: devices put them back**
@@ -56,7 +58,7 @@
 8. **[2026-12-20] Reminders come from a scheduled job in the data repo, not from the page**
    Do instead: change the time in `.github/workflows/reminders.yml` (cron is UTC; the owner is at UTC+4, so 04:30 UTC is 08:30 for him). Keep `reminders/` in this repo as the neutral copy.
 9. **[2026-12-20] A sync can redraw a screen in the middle of what the user is doing**
-   Do instead: keep any in-flight UI intent (a smooth board scroll, a folded group, a typed box) outside the redrawn DOM and re-apply it after the redraw (see `boardJump` in `js/views.js`).
+   Do instead: keep in-flight UI intent outside the redrawn DOM and re-apply it (`boardJump` in `js/views.js`); for a gesture, hold redraws until the finger lifts (`holdDraw`/`releaseDraw` in `js/app.js`) and never measure a row that may be detached (it reads 0 wide).
 10. **[2026-12-20] Several texts go to the checker in one request**
    Do instead: join them with a blank line (`SEP`) and give each text only the suggestions inside its own range (`splitMatches`).
 
@@ -73,3 +75,5 @@
    Do instead: keep `js/correct.js` on LanguageTool alone; do not add a paid or AI option unless asked.
 6. **[2026-12-20] The morning reminder goes out at 08:30 the owner's time (UTC+4)**
    Do instead: keep the cron at `30 4 * * *` unless the owner asks for another time.
+7. **[2026-12-20] Bring in the best ideas from the leading task apps, in published stages**
+   Do instead: 4.1 smart add (Todoist) + swipe (Things) + done pop + today ring; 4.2 Timeline with start dates; 4.3 command menu (Linear) + dark mode. Publish and verify each stage live before the next.

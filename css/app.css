@@ -888,3 +888,60 @@ button.colc:hover { background: var(--canvas); }
 .toast.is-bad { background: var(--red); }
 .toast button { color: #FFFFFF; font-weight: 700; text-decoration: underline; text-underline-offset: 3px; flex: none; }
 @media (min-width: 960px) { #toast-root { bottom: 28px; padding-left: var(--side-w); } }
+
+/* ---------- 4.1: smart add, swipe, finishing a task, today's ring ---------- */
+
+/* What the title box understood, as chips under it. The cross keeps the words as text. */
+.qa-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.qa-row[hidden] { display: none; }
+.view-list .add + .qa-row { margin: -6px 2px 14px; }
+.nt .qa-row { margin-top: -6px; }
+.qa-chip { display: inline-flex; align-items: center; gap: 6px; height: 30px; max-width: 100%; padding: 0 3px 0 10px; border-radius: 15px; background: var(--paper); box-shadow: var(--sh-1); font-size: 13px; font-weight: 600; color: var(--slate); animation: qa-in .16s ease-out; }
+.qa-chip .ic { flex: none; color: var(--mid); }
+.qa-chip.is-date .ic { color: var(--navy); }
+.qa-chip.p-high .ic { color: var(--red); }
+.qa-chip.p-low .ic { color: var(--pale); }
+.qa-chip .sw { width: 10px; height: 10px; border-radius: 3px; }
+.qa-chip .av { width: 20px; height: 20px; font-size: 8.5px; margin-left: -4px; }
+.qa-l { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.qa-x { flex: none; width: 26px; height: 26px; border-radius: 50%; display: grid; place-items: center; color: var(--mid); }
+.qa-x:hover { background: var(--panel); color: var(--ink); }
+.qa-hint, .nt-tip { font-size: 12.5px; line-height: 1.45; color: var(--dim); }
+.qa-hint b, .nt-tip b { color: var(--slate); font-weight: 600; }
+.qa-row.is-hint { padding: 0 4px; }
+.nt-tip { margin-top: -8px; }
+.nt .qa-row:not([hidden]) + .nt-tip { display: none; }
+@keyframes qa-in { from { opacity: 0; transform: translateY(-3px) scale(.96); } }
+
+/* Finishing a task: the ring fills, pops and sends out a soft ripple; the title is struck through. */
+.is-pop .ring { border-radius: 50%; animation: done-pop .42s cubic-bezier(.2, .9, .3, 1.35), done-ripple .7s ease-out; }
+.is-pop .row-title, .is-pop .card-title { color: var(--mid); text-decoration: line-through; text-decoration-color: var(--pale); transition: color .2s; }
+@keyframes done-pop { 0% { transform: scale(.55); } 55% { transform: scale(1.22); } 100% { transform: scale(1); } }
+@keyframes done-ripple { from { box-shadow: 0 0 0 0 rgba(17, 158, 73, .45); } to { box-shadow: 0 0 0 13px rgba(17, 158, 73, 0); } }
+
+/* Swipe on a phone: right to finish, left to move to tomorrow. */
+.list { position: relative; }
+.row { touch-action: pan-y pinch-zoom; }
+.row.is-swiping { position: relative; z-index: 2; box-shadow: var(--sh-2); }
+.swipe-bg { position: absolute; left: 0; right: 0; z-index: 1; display: flex; align-items: center; justify-content: space-between; padding: 0 22px; background: var(--panel); font-size: 14px; font-weight: 700; pointer-events: none; transition: background .12s, color .12s; }
+.swipe-bg span { display: inline-flex; align-items: center; gap: 8px; opacity: 0; transition: opacity .12s, transform .12s; }
+.swipe-bg.to-done { background: var(--green-l); color: var(--green-d); }
+.swipe-bg.to-later { background: var(--navy-l); color: var(--navy-d); }
+.swipe-bg.to-done .sw-done, .swipe-bg.to-later .sw-later { opacity: 1; }
+.swipe-bg.to-later .sw-later { margin-left: auto; }
+.swipe-bg.to-done.is-armed { background: var(--green); color: #FFFFFF; }
+.swipe-bg.to-later.is-armed { background: var(--navy); color: #FFFFFF; }
+.swipe-bg.is-armed span { transform: scale(1.08); }
+
+/* Today's plan on the dashboard: done today out of due today, late and done today. */
+.day-ring { display: inline-flex; align-items: center; gap: 10px; }
+.day-ring-t { display: flex; flex-direction: column; line-height: 1.2; }
+.day-ring-t b { font-size: 15px; color: var(--ink); white-space: nowrap; }
+.day-ring-t small { font-size: 12px; color: var(--dim); white-space: nowrap; }
+.pring { display: block; flex: none; }
+.pring-track { stroke: var(--panel); }
+.pring-arc { stroke: var(--green); transition: stroke-dasharray .5s ease; }
+.pring-n { font-size: 12.5px; font-weight: 700; fill: var(--ink); }
+.pring-tick { stroke: var(--green); stroke-width: 3; stroke-linecap: round; stroke-linejoin: round; }
+/* On a phone the ring and the health check share one line; the open count is on the Due today card. */
+@media (max-width: 719px) { .hero-side { width: 100%; justify-content: space-between; } .hero-open { display: none; } }

@@ -4,7 +4,7 @@
 
 import * as M from './model.js';
 import { h, icon, ring, popMenu } from './dom.js';
-import { donut, clipboardArt } from './charts.js';
+import { donut, clipboardArt, progressRing } from './charts.js';
 import { avatar, prioChip, dueBadge, progressBit } from './parts.js';
 
 // The colours of the four statuses, the same on every screen.
@@ -37,9 +37,15 @@ export function renderHome(root, ctx) {
     : late ? `${plural(late, 'task is', 'tasks are')} late.`
       : due ? `${plural(due, 'task is', 'tasks are')} due today.` : 'Nothing is late and nothing is due today.';
   const health = M.healthOf(o.open, late);
+  // Today's plan: what is due today or late, and what was finished today.
+  const doneToday = tasks.filter((x) => x.status === 'done' && x.doneAt && M.ymd(new Date(x.doneAt)) === t0).length;
+  const planned = doneToday + late + due;
+  const dayLabel = !planned ? ['Nothing due', 'today'] : doneToday >= planned ? ['All done', 'for today'] : [`${doneToday} of ${planned}`, 'done today'];
+  const dayRing = h('div', { class: 'day-ring', role: 'img', 'aria-label': `${dayLabel[0]} ${dayLabel[1]}` },
+    progressRing(doneToday, planned), h('span', { class: 'day-ring-t' }, h('b', {}, dayLabel[0]), h('small', {}, dayLabel[1])));
   const hero = h('div', { class: 'hero' },
     h('div', { class: 'hero-t' }, h('h2', {}, hour < 12 ? 'Good morning' : hour < 17 ? 'Good afternoon' : 'Good evening'), h('p', {}, said)),
-    h('div', { class: 'hero-side' },
+    h('div', { class: 'hero-side' }, dayRing,
       h('span', { class: `health is-${health}`, title: 'Based on how many tasks are late' }, h('i', {}), M.HEALTH_LABEL[health]),
       h('span', { class: 'hero-open' }, h('b', {}, String(o.open)), ` open ${o.open === 1 ? 'task' : 'tasks'}`)));
 
@@ -245,7 +251,7 @@ function card(t, ctx) {
   if (done && t.doneAt) meta.push(h('span', { class: 'tag' }, `Done ${M.fmtDate(M.ymd(new Date(t.doneAt)), { weekdayName: false })}`));
   const el = h('article', { class: `card${done ? ' is-done' : ''}`, dataset: { id: t.id }, style: { '--acc': acc ? acc.color : '#BEC4C9' } },
     h('div', { class: 'card-top' },
-      h('button', { type: 'button', class: 'ring-btn', 'aria-label': done ? `Mark not done: ${t.title}` : `Mark done: ${t.title}`, onclick: () => ctx.toggleDone(t.id) }, ring(t.status)),
+      h('button', { type: 'button', class: 'ring-btn', 'aria-label': done ? `Mark not done: ${t.title}` : `Mark done: ${t.title}`, onclick: (e) => ctx.toggleDone(t.id, e.currentTarget.closest('.card')) }, ring(t.status)),
       h('button', { type: 'button', class: 'card-main', onclick: () => ctx.openTask(t.id) },
         h('span', { class: 'card-title', dir: 'auto' }, t.title || 'Untitled'),
         acc ? h('span', { class: 'card-acc', dir: 'auto' }, h('i', { class: 'sw', style: { background: acc.color } }), acc.name) : null),

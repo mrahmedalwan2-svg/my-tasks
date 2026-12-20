@@ -30,6 +30,21 @@ export function donut(parts, { size = 176, thick = 22, value = '', label = '' } 
 }
 
 // The picture on the empty dashboard: a clipboard with three lines, the first one ticked.
+// How much of today's plan is done: a green arc on a light track, the count in the middle.
+export function progressRing(done, total, { size = 58, thick = 6 } = {}) {
+  const r = (size - thick) / 2, c = 2 * Math.PI * r, mid = size / 2;
+  const share = total ? done / total : 0;
+  const svg = svgEl('svg', { viewBox: `0 0 ${size} ${size}`, width: size, height: size, class: `pring${total && done >= total ? ' is-full' : ''}`, 'aria-hidden': 'true' });
+  svg.append(svgEl('circle', { cx: mid, cy: mid, r, class: 'pring-track', fill: 'none', 'stroke-width': thick }));
+  if (share > 0) {
+    const len = Math.max(0.01, Math.min(1, share)) * c;
+    svg.append(svgEl('circle', { cx: mid, cy: mid, r, class: 'pring-arc', fill: 'none', 'stroke-width': thick, 'stroke-linecap': 'round', 'stroke-dasharray': `${len} ${c}`, transform: `rotate(-90 ${mid} ${mid})` }));
+  }
+  if (total && done >= total) svg.append(svgEl('path', { d: `M${mid - 8} ${mid + 0.5}l5.5 5.5 10.5-11`, class: 'pring-tick', fill: 'none' }));
+  else if (total) svg.append(svgEl('text', { x: mid, y: mid + 4.5, 'text-anchor': 'middle', class: 'pring-n' }, `${Math.round(share * 100)}%`));
+  return svg;
+}
+
 export function clipboardArt() {
   const svg = svgEl('svg', { viewBox: '0 0 200 150', width: 200, height: 150, class: 'art', 'aria-hidden': 'true' });
   svg.append(svgEl('rect', { x: 0, y: 132, width: 200, height: 6, fill: '#ECEFF0' }));

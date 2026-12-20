@@ -20,7 +20,10 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const sha256 = (buf) => crypto.createHash('sha256').update(buf).digest('hex');
 
 let failed = 0, passed = 0;
+// E2E_ONLY="first visit,accounts:" runs just the steps whose names contain one of these (for quick reruns).
+const ONLY = (process.env.E2E_ONLY || '').split(',').map((x) => x.trim()).filter(Boolean);
 async function step(name, fn) {
+  if (ONLY.length && !ONLY.some((o) => name.includes(o))) return;
   const t0 = Date.now();
   try { await fn(); passed++; console.log(`  ok  ${name}  (${Date.now() - t0} ms)`); }
   catch (e) { failed++; console.log(`FAIL  ${name}\n      ${String(e.stack || e.message || e).split('\n').slice(0, 6).join('\n      ')}`); }
@@ -358,6 +361,8 @@ await step('a weekly task makes its next copy when finished, and Undo takes both
   await laptop.page.locator('#f-due').blur();
   await closeTask(laptop.page);
   await rowOf(laptop.page, 'Weekly status report').locator('.ring-btn').click();
+  // The tick plays for a moment before it is saved, so wait for the message that it was.
+  await until(() => laptop.page.locator('.toast span', { hasText: 'The next one is due' }).count(), 'finished, with the next copy made');
   await until(async () => (await rowOf(laptop.page, 'Weekly status report').count()) === 1, 'one open copy in All');
   await synced(laptop.page);
   const copies = Object.values(remote().tasks).filter((t) => t.title === 'Weekly status report');
@@ -1295,7 +1300,7 @@ await step('after one visit the app opens with no connection at all', async () =
   const page = await ctx.newPage();
   await page.goto(mock.siteUrl);
   await page.evaluate(() => navigator.serviceWorker.ready);
-  await until(() => page.evaluate(async () => { const c = await caches.open('my-tasks-v4'); const urls = (await c.keys()).map((r) => r.url); return urls.length >= 23 && ['js/correct.js', 'js/reminders.js', 'icons/badge-96.png'].every((f) => urls.some((u) => u.endsWith(f))); }), 'app files saved for offline use, the new ones included');
+  await until(() => page.evaluate(async () => { const c = await caches.open('my-tasks-v5'); const urls = (await c.keys()).map((r) => r.url); return urls.length >= 23 && ['js/correct.js', 'js/reminders.js', 'icons/badge-96.png'].every((f) => urls.some((u) => u.endsWith(f))); }), 'app files saved for offline use, the new ones included');
   await page.locator('.setup .btn', { hasText: 'Not now' }).click();
   await until(async () => !(await page.locator('.overlay').count()), 'sheet closed');
   await nav(page, 'list');
@@ -1343,6 +1348,171 @@ await step('an empty Today offers the way to All', async () => {
   await page.locator('.empty .btn', { hasText: 'Show all 1 open task' }).click();
   await until(() => rowOf(page, 'No date yet').count(), 'All opens');
   await ctx.close();
+});
+
+const toastText = (page) => page.locator('.toast span').first().textContent().catch(() => '');
+
+await step('smart add: a date, #account, !priority and @person typed in the line are used; a chip can keep its words as text', async () => {
+  const p = laptop.page;
+  await view(p, 'all');
+  await p.click('#add-input');
+  await until(() => p.locator('#add-chips.is-hint:visible').count(), 'a tip shows in the empty box');
+  await p.fill('#add-input', 'Send the pump report fri #north !high @om');
+  const chips = p.locator('#add-chips .qa-chip');
+  await until(async () => (await chips.count()) === 4, 'four chips');
+  const fri = await p.evaluate(async () => { const m = await import('./js/model.js'); let d = m.addDays(m.today(), 1); while (m.weekday(d) !== 5) d = m.addDays(d, 1); return { ymd: d, label: m.fmtDate(d) }; });
+  const labels = await chips.locator('.qa-l').allTextContents();
+  assert(JSON.stringify(labels) === JSON.stringify([fri.label, 'North field', 'High priority', 'Omar']), 'chip labels: ' + JSON.stringify(labels));
+  await shot(p, '40-laptop-smart-add');
+  await p.press('#add-input', 'Enter');
+  await until(() => rowOf(p, 'Send the pump report').count(), 'row with the clean title');
+  const said = await toastText(p);
+  assert(said === `Task added: due ${fri.label}, North field, High priority, for Omar`, 'the message says where it went: ' + said);
+  assert((await p.inputValue('#add-input')) === '' && (await chips.count()) === 0, 'box and chips cleared');
+  await synced(p);
+  const acc = remote().settings.accounts.find((a) => a.name === 'North field');
+  const t = remoteTask('Send the pump report');
+  assert(t && t.due === fri.ymd && t.account === acc.id && t.priority === 1 && t.assignee === 'Omar', 'saved: ' + JSON.stringify(t && [t.due, t.account, t.priority, t.assignee]));
+  // The cross on a chip keeps those words in the title.
+  await p.fill('#add-input', 'Call Tom tomorrow');
+  await until(async () => (await chips.count()) === 1, 'a date chip');
+  await p.locator('#add-chips .qa-x').click();
+  await until(async () => (await chips.count()) === 0, 'chip gone');
+  await p.press('#add-input', 'Enter');
+  await until(() => rowOf(p, 'Call Tom tomorrow').count(), 'title kept as written');
+  await synced(p);
+  assert(remoteTask('Call Tom tomorrow').due === '', 'no date: ' + remoteTask('Call Tom tomorrow').due);
+  // A date and no name: nothing is added, and it says why.
+  await p.fill('#add-input', 'tomorrow');
+  await p.press('#add-input', 'Enter');
+  await until(async () => (await toastText(p)) === 'Add a name for the task as well.', 'asks for a name');
+  assert((await p.inputValue('#add-input')) === 'tomorrow', 'the text stays in the box');
+  await p.fill('#add-input', '');
+});
+
+await step('smart add in the New task sheet: the fields follow the title, and a field changed by hand wins', async () => {
+  const p = phone.page;
+  await nav(p, 'board');
+  await p.click('#fab');
+  await until(() => p.locator('.sheet-h h2', { hasText: 'New task' }).count(), 'sheet opens');
+  const d = await p.evaluate(async () => { const m = await import('./js/model.js'); return { today: m.today(), tomorrow: m.addDays(m.today(), 1) }; });
+  const before = await p.inputValue('#nt-due');
+  await p.fill('#nt-title', 'Check the dosing pumps tomorrow !low #north');
+  await until(async () => (await p.inputValue('#nt-due')) === d.tomorrow, 'the date follows the title');
+  assert((await p.locator('.nt .seg-b.is-on').getAttribute('data-prio')) === '-1', 'Low is marked');
+  assert((await p.locator('#nt-account option:checked').textContent()) === 'North field', 'the account follows');
+  assert((await p.locator('.nt .qa-chip').count()) === 3 && !(await p.locator('.nt-tip').isVisible()), 'three chips, and the tip makes way');
+  await shot(p, '41-phone-smart-sheet');
+  await p.fill('#nt-title', 'Check the dosing pumps !low #north');
+  await until(async () => (await p.inputValue('#nt-due')) === before, 'taking the word out puts the date back');
+  await p.fill('#nt-title', 'Check the dosing pumps by thu !low #north');
+  await until(async () => (await p.inputValue('#nt-due')) !== before, 'thu is read');
+  await p.locator('.nt .quick .chip', { hasText: 'Today' }).click();
+  await until(async () => (await p.locator('.nt .qa-chip.is-date').count()) === 0, 'the date chip goes once a date is picked by hand');
+  await p.locator('.sheet .btn-red').click();
+  const t = await until(() => remoteTask('Check the dosing pumps by thu'), 'saved, with the words kept in the title');
+  assert(t.due === d.today && t.priority === -1, 'the picked date and Low: ' + JSON.stringify([t.due, t.priority]));
+});
+
+await step('finishing a task: the ring fills and pops and the title is struck through, then it is saved as done', async () => {
+  const p = laptop.page;
+  await view(p, 'all');
+  const row = rowOf(p, 'Call Tom tomorrow');
+  await until(() => row.count(), 'row');
+  await row.locator('.ring-btn').click();
+  await until(() => p.locator('.row.is-pop .ring-done').count(), 'the ring fills at once', 350);
+  assert((await p.evaluate(async () => Object.values((await import('./js/store.js')).S.data.tasks).find((x) => x.title === 'Call Tom tomorrow').status)) === 'todo', 'not saved yet while it plays');
+  await until(async () => (await toastText(p)) === 'Marked done', 'then saved as done');
+  await synced(p);
+  assert(remoteTask('Call Tom tomorrow').status === 'done', 'done on GitHub');
+  // With reduced motion there is nothing to wait for.
+  await p.emulateMedia({ reducedMotion: 'reduce' });
+  await add(p, 'Finished at once');
+  await rowOf(p, 'Finished at once').locator('.ring-btn').click();
+  await until(async () => (await toastText(p)) === 'Marked done', 'saved straight away', 300);
+  assert(!(await p.locator('.row.is-pop').count()), 'no animation');
+  await p.emulateMedia({ reducedMotion: 'no-preference' });
+});
+
+await step('swipe on the phone: right finishes, left moves to tomorrow, a short swipe does nothing; each can be undone', async () => {
+  const p = phone.page;
+  const title = 'Send the pump report';
+  await view(p, 'all');
+  const row = rowOf(p, title);
+  await until(() => row.count(), 'row on the phone');
+  const cdp = await phone.ctx.newCDPSession(p);
+  const swipe = async (dx) => {
+    // In the middle of the screen, clear of the top bar and the tab bar.
+    await row.evaluate((el) => el.scrollIntoView({ block: 'center' }));
+    await sleep(150);
+    const b = await row.boundingBox();
+    // Start on the side the finger moves away from, so it stays on the screen like a real one.
+    const y = b.y + b.height / 2, x0 = b.x + b.width * (dx < 0 ? 0.85 : Math.abs(dx) > 100 ? 0.3 : 0.5);
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: x0, y }] });
+    for (let i = 1; i <= 10; i++) { await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: x0 + (dx * i) / 10, y }] }); await sleep(16); }
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+  };
+  const d = await p.evaluate(async () => { const m = await import('./js/model.js'); const t = m.addDays(m.today(), 1); return { tomorrow: t, label: m.fmtDate(t) }; });
+  // Short: back in place, and the touch opens nothing.
+  await swipe(45);
+  await sleep(450);
+  await shot(p, '43-phone-after-short-swipe');
+  assert(!(await p.locator('#detail-col.is-open').count()), 'a short swipe opens nothing');
+  assert(await row.count(), 'the row is still there (view: ' + (await p.evaluate(() => [...document.querySelectorAll('.view')].filter((v) => !v.hidden).map((v) => v.id).join())) + ')');
+  assert((await row.evaluate((el) => el.style.transform)) === '' && !(await p.locator('.swipe-bg').count()), 'the row is back in place');
+  // Left: tomorrow, with Undo.
+  await swipe(-210);
+  await until(async () => (await toastText(p)) === `Due ${d.label}`, 'moved to tomorrow');
+  await synced(p);
+  assert(remoteTask(title).due === d.tomorrow, 'due tomorrow on GitHub');
+  // Right: done, then Undo.
+  await until(() => row.count(), 'row drawn again');
+  await swipe(230);
+  await until(async () => (await toastText(p)) === 'Marked done', 'marked done');
+  await synced(p);
+  assert(remoteTask(title).status === 'done', 'done on GitHub');
+  await p.locator('.toast button', { hasText: 'Undo' }).click();
+  await synced(p);
+  assert(remoteTask(title).status === 'todo', 'Undo reopens it');
+  assert(!(await p.locator('.swipe-bg').count()), 'no backdrop left behind');
+  // A redraw that arrives halfway through a swipe (from a sync, say) waits for the finger to lift.
+  await until(() => row.count(), 'row drawn again');
+  await row.evaluate((el) => el.scrollIntoView({ block: 'center' }));
+  await sleep(150);
+  const b = await row.boundingBox();
+  const y = b.y + b.height / 2, x0 = b.x + b.width * 0.3;
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: x0, y }] });
+  for (let i = 1; i <= 10; i++) { await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: x0 + 22 * i, y }] }); await sleep(16); }
+  await p.evaluate(async () => {
+    const st = await import('./js/store.js'), m = await import('./js/model.js');
+    st.mutate((data, now) => { const x = Object.values(data.tasks).find((t) => t.title === 'New task while filtered'); m.setField(x, 'title', 'Renamed during a swipe', now); });
+  });
+  assert((await row.evaluate((el) => el.classList.contains('is-swiping') && el.style.transform !== '')) && !(await rowOf(p, 'Renamed during a swipe').count()), 'the swiped row stays under the finger');
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+  await until(async () => (await toastText(p)) === 'Marked done', 'the swipe still counts');
+  await until(() => rowOf(p, 'Renamed during a swipe').count(), 'the held redraw shows afterwards');
+  await p.locator('.toast button', { hasText: 'Undo' }).click();
+  await synced(p);
+  assert(remoteTask(title).status === 'todo' && remoteTask('Renamed during a swipe'), 'both changes saved, Undo applied');
+  await cdp.detach();
+});
+
+await step('dashboard: today\'s ring counts what was finished today out of what is due today and late', async () => {
+  const p = laptop.page;
+  await nav(p, 'home');
+  const exp = await p.evaluate(async () => {
+    const m = await import('./js/model.js');
+    const { S } = await import('./js/store.js');
+    const t0 = m.today(), all = m.liveTasks(S.data);
+    const done = all.filter((x) => x.status === 'done' && x.doneAt && m.ymd(new Date(x.doneAt)) === t0).length;
+    const open = all.filter((x) => x.status !== 'done' && x.due && x.due <= t0).length;
+    return { done, total: done + open };
+  });
+  const want = !exp.total ? 'Nothing due' : exp.done >= exp.total ? 'All done' : `${exp.done} of ${exp.total}`;
+  const label = await p.locator('.day-ring-t b').textContent();
+  assert(exp.done >= 2 && label === want, `ring says "${label}", expected "${want}"`);
+  await shot(p, '42-laptop-home-ring');
+  await nav(p, 'list');
 });
 
 await step('screens for review', async () => {

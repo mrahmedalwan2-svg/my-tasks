@@ -10,6 +10,7 @@ import { renderHome, renderBoard, renderCalendar, STATUS_COLOR } from './views.j
 import { avatar, prioChip, dueBadge, progressBit, statusPill, OWNER } from './parts.js';
 import * as fix from './correct.js';
 import * as remind from './reminders.js';
+import * as Q from './smart.js';
 
 const $ = (id) => document.getElementById(id);
 const UI_KEY = 'mytasks.ui';
@@ -172,7 +173,7 @@ const ctx = {
   ui, drag,
   tasks: () => scopeTasks(), all: () => allTasks(), accounts: () => accounts(), accountById: (id) => accountById(id), knownAccount: (t) => knownAccount(t),
   row: (t, opts) => row(t, opts || {}),
-  openTask: (id) => openTask(id), toggleDone: (id) => toggleDone(id), moveTask: (id, status) => setStatusOf(id, status), setDue: (id, date) => setDue(id, date),
+  openTask: (id) => openTask(id), toggleDone: (id, el) => toggleDone(id, el), moveTask: (id, status) => setStatusOf(id, status), setDue: (id, date) => setDue(id, date),
   newTask: (pre) => openNewTask(pre), go, goList, goCalendar, filterAccount, search: searchFor,
   redraw: () => renderView(), saveUi: () => saveUi(), canDrag: () => !touch(),
 };
@@ -351,7 +352,7 @@ function row(t, { showAccount, since, doneDates }) {
   if (files) tags.push(h('span', { class: 'tag m-files', title: 'Files' }, icon('clip', 14), String(files)));
   const snippet = last ? (last.text || (last.files || []).map((f) => f.name).join(', ')).replace(/\s+/g, ' ') : '';
   return h('div', { class: `row${ui.open === t.id ? ' is-open' : ''}${done ? ' is-done' : ''}`, dataset: { id: t.id } },
-    h('button', { type: 'button', class: 'ring-btn', 'aria-label': done ? `Mark not done: ${t.title}` : `Mark done: ${t.title}`, onclick: () => toggleDone(t.id) }, ring(t.status)),
+    h('button', { type: 'button', class: 'ring-btn', 'aria-label': done ? `Mark not done: ${t.title}` : `Mark done: ${t.title}`, onclick: (e) => toggleDone(t.id, e.currentTarget.closest('.row')) }, ring(t.status)),
     h('button', { type: 'button', class: 'row-main', onclick: () => openTask(t.id) },
       h('span', { class: 'row-title', dir: 'auto' }, t.title || 'Untitled'),
       h('span', { class: 'row-meta' },
@@ -372,11 +373,11 @@ async function okToFinish(t) {
 }
 
 // Change a task's status, say what happened, and offer Undo.
-async function setStatusOf(id, status) {
+async function setStatusOf(id, status, { asked = false } = {}) {
   let t = S.data.tasks[id];
   if (!t || t.gone || t.status === status) return;
   const prev = t.status;
-  if (status === 'done' && !(await okToFinish(t))) return;
+  if (status === 'done' && !asked && !(await okToFinish(t))) return;
   t = S.data.tasks[id];
   if (!t || t.gone || t.status !== prev) return;      // it changed while the question was open
   const prevDoneAt = t.doneAt || 0;
@@ -401,9 +402,101 @@ async function setStatusOf(id, status) {
     }),
   });
 }
-function toggleDone(id) {
+// Ticking a task off: the ring fills and pops and the title is struck through first, so you
+// see it happen before the task moves to Done. el: the row or card that was tapped.
+const calm = () => window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+const finishing = new Set();
+function celebrate(el) {
+  const old = el.querySelector('.ring');
+  if (old) old.replaceWith(ring('done', Number(old.getAttribute('width')) || 22));
+  el.classList.add('is-pop');
+  try { if (navigator.vibrate) navigator.vibrate(12); } catch (e) { /* not allowed here */ }
+}
+async function toggleDone(id, el) {
   const t = S.data.tasks[id];
-  return t && !t.gone ? setStatusOf(id, t.status === 'done' ? 'todo' : 'done') : undefined;
+  if (!t || t.gone || finishing.has(id)) return;
+  if (t.status === 'done') { await setStatusOf(id, 'todo'); return; }
+  if (!(await okToFinish(t))) return;
+  finishing.add(id);
+  try {
+    el = el && el.isConnected ? el : document.querySelector(`.row[data-id="${CSS.escape(id)}"], .card[data-id="${CSS.escape(id)}"]`);
+    if (el && !calm()) { celebrate(el); await new Promise((r) => setTimeout(r, 420)); }
+    await setStatusOf(id, 'done', { asked: true });
+  } finally { finishing.delete(id); }
+}
+
+// On a phone, swipe a row right to finish it (or to reopen a finished one) and left to move
+// it to tomorrow, as in Things. The buttons on the row still do the same.
+function swipeRows(list) {
+  let s = null, swallowUntil = 0;
+  const putBack = (row, bg) => {
+    row.style.transition = 'transform .2s ease';
+    row.style.transform = '';
+    setTimeout(() => { row.classList.remove('is-swiping'); row.style.transition = ''; bg.remove(); releaseDraw(); }, 210);
+  };
+  const drop = () => { if (s && s.on) { s.row.style.transform = ''; s.row.classList.remove('is-swiping'); if (s.bg) s.bg.remove(); releaseDraw(); } s = null; };
+  list.addEventListener('pointerdown', (e) => {
+    if (e.pointerType !== 'touch' || s || layerCount()) return;
+    const row = e.target.closest('.row[data-id]');
+    // Not from the very edge of the screen, where the phone's own back gesture lives.
+    if (!row || e.clientX < 24 || e.clientX > window.innerWidth - 24) return;
+    s = { row, id: row.dataset.id, x0: e.clientX, y0: e.clientY, pid: e.pointerId, on: false, dx: 0, armed: false, bg: null };
+  });
+  list.addEventListener('pointermove', (e) => {
+    if (!s || e.pointerId !== s.pid) return;
+    const dx = e.clientX - s.x0, dy = e.clientY - s.y0;
+    if (!s.on) {
+      if (Math.abs(dy) > 10 && Math.abs(dy) >= Math.abs(dx)) { s = null; return; }
+      if (Math.abs(dx) < 14 || Math.abs(dx) < Math.abs(dy) * 1.5) return;
+      const t = S.data.tasks[s.id];
+      if (!t || t.gone) { s = null; return; }
+      s.on = true;
+      holdDraw = true;
+      const mine = s;
+      setTimeout(() => { if (s === mine) drop(); }, 8000);   // never hold the screen for long
+      s.done = t.status === 'done';
+      const box = list.getBoundingClientRect(), r = s.row.getBoundingClientRect();
+      s.bg = h('div', { class: 'swipe-bg', 'aria-hidden': 'true', style: { top: `${r.top - box.top}px`, height: `${r.height}px` } },
+        h('span', { class: 'sw-done' }, icon(s.done ? 'back' : 'check', 20), s.done ? 'Not done' : 'Done'),
+        s.done ? null : h('span', { class: 'sw-later' }, 'Tomorrow', icon('calendar', 20)));
+      list.append(s.bg);
+      s.row.classList.add('is-swiping');
+    }
+    if (!s.row.isConnected) { drop(); return; }
+    let x = dx;
+    if (s.done && x < 0) x /= 4;                      // nothing on the left for a finished task
+    const th = Math.min(110, list.clientWidth * 0.3);
+    s.dx = x;
+    s.row.style.transform = `translateX(${x}px)`;
+    s.bg.classList.toggle('to-done', x > 0);
+    s.bg.classList.toggle('to-later', x < 0);
+    const armed = x >= th || (!s.done && x <= -th);
+    if (armed !== s.armed) {
+      s.armed = armed;
+      s.bg.classList.toggle('is-armed', armed);
+      try { if (armed && navigator.vibrate) navigator.vibrate(10); } catch (err) { /* not allowed here */ }
+    }
+  });
+  const end = async (e) => {
+    if (!s || e.pointerId !== s.pid) return;
+    const { row, bg, id, on, armed, dx, done } = s;
+    s = null;
+    if (!on) return;
+    swallowUntil = Date.now() + 500;                   // the tap that ends a swipe opens nothing
+    if (!row.isConnected) { bg.remove(); releaseDraw(); return; }
+    if (!armed || e.type === 'pointercancel') { putBack(row, bg); return; }
+    row.style.transition = 'transform .18s ease-in';
+    row.style.transform = `translateX(${dx > 0 ? '' : '-'}${row.offsetWidth + 24}px)`;
+    await new Promise((r) => setTimeout(r, 170));
+    releaseDraw();
+    if (dx > 0) await setStatusOf(id, done ? 'todo' : 'done');
+    else setDue(id, M.addDays(M.today(), 1));
+    // Nothing changed (a question was answered No, or it was already due tomorrow): put it back.
+    if (row.isConnected) putBack(row, bg); else bg.remove();
+  };
+  list.addEventListener('pointerup', end);
+  list.addEventListener('pointercancel', end);
+  list.addEventListener('click', (e) => { if (Date.now() < swallowUntil) { e.preventDefault(); e.stopPropagation(); } }, true);
 }
 
 function setDue(id, date) {
@@ -416,17 +509,24 @@ function setDue(id, date) {
 
 /* ---------- adding and searching ---------- */
 
-function addTask(title) {
-  title = title.trim();
-  if (!title) return;
+// text: a reading from smart add (see smartReader), so the date, account, priority and
+// person written in the line are used. Without any of those, the screen decides as before.
+function addTask(read) {
+  const title = (read.title || '').trim();
+  if (!title) { if (read.found.length) toast('Add a name for the task as well.'); return false; }
   clearSearch();
   if (ui.view === 'done') ui.view = 'all';
   const acct = ui.account && ui.account !== '__none' ? ui.account : (accountById(ui.lastAccount) ? ui.lastAccount : (accounts()[0] || {}).id || '');
   const props = { title, account: ui.account === '__none' ? '' : acct };
   if (ui.view === 'today') props.due = M.today();
   if (ui.view === 'waiting') props.status = 'waiting';
-  store.mutate((d, now) => { const t = M.newTask(props, now); d.tasks[t.id] = t; ui.flash = t.id; });
+  for (const k of ['account', 'due', 'priority', 'assignee']) if (read[k] !== undefined) props[k] = read[k];
+  let id = null;
+  store.mutate((d, now) => { const t = M.newTask(props, now); d.tasks[t.id] = t; id = t.id; ui.flash = t.id; });
   saveUi();
+  // Say where it went: a date or an account written in the line can take it off this screen.
+  if (read.found.length) toast(`Task added: ${smartSummary(read)}`, { action: 'Open', onAction: () => openTask(id), ms: 6000 });
+  return true;
 }
 
 function clearSearch() {
@@ -494,6 +594,52 @@ function quickDates() {
   return [['Today', t0], ['Tomorrow', M.addDays(t0, 1)], [`Thu ${M.parseYmd(M.endOfWorkWeek(t0)).getDate()}`, M.endOfWorkWeek(t0)], [`Sun ${M.parseYmd(M.nextWeekStart(t0)).getDate()}`, M.nextWeekStart(t0)], ['No date', '']];
 }
 
+/* ---------- smart add: a date, #account, !priority and @person typed in the title ---------- */
+
+const SMART_ICON = { date: 'calendar', priority: 'flag' };
+const smartHintText = () => [h('b', {}, 'Tip: '), 'type ', h('b', {}, 'fri'), ', ', h('b', {}, 'tomorrow'), ' or ', h('b', {}, '25 dec'), ', ',
+  h('b', {}, '#'), 'account, ', h('b', {}, '!high'), ' or ', h('b', {}, '@'), 'name'];
+
+// Reads a title box as you type and shows what it found as chips under it. The cross on a
+// chip keeps those words in the title. onRead gets every new reading.
+function smartReader(input, row, onRead, { hint = false } = {}) {
+  const ignore = new Set();
+  let last = { title: '', found: [] };
+  const read = () => Q.parseQuickAdd(input.value, { accounts: accounts(), people: people(), today: M.today(), ignore: [...ignore] });
+  const chip = (f) => h('span', { class: `qa-chip is-${f.kind}${f.kind === 'priority' ? (f.value === 1 ? ' p-high' : f.value === -1 ? ' p-low' : ' p-med') : ''}` },
+    f.kind === 'account' ? h('i', { class: 'sw', style: { background: f.color || '#7F878D' } })
+      : f.kind === 'person' ? avatar(f.value || 'Me') : icon(SMART_ICON[f.kind], 15),
+    h('span', { class: 'qa-l', dir: 'auto' }, f.kind === 'priority' ? `${f.label} priority` : f.kind === 'person' && !f.value ? 'Me' : f.label),
+    h('button', { type: 'button', class: 'qa-x', title: `Keep "${f.text}" in the title`, 'aria-label': `Keep "${f.text}" in the title`,
+      onmousedown: (e) => e.preventDefault(), onclick: () => { ignore.add(f.key); draw(); } }, icon('close', 13)));
+  function draw() {
+    last = read();
+    if (last.found.length) { row.className = 'qa-row'; row.replaceChildren(...last.found.map(chip)); row.hidden = false; }
+    else if (hint && !input.value.trim() && document.activeElement === input) { row.className = 'qa-row is-hint'; row.replaceChildren(h('span', { class: 'qa-hint' }, smartHintText())); row.hidden = false; }
+    else { row.replaceChildren(); row.hidden = true; }
+    if (onRead) onRead(last);
+  }
+  input.addEventListener('input', draw);
+  if (hint) { input.addEventListener('focus', draw); input.addEventListener('blur', () => setTimeout(draw, 150)); }
+  return {
+    now: () => { last = read(); return last; },
+    clear: () => { ignore.clear(); draw(); },
+    skip: (kind) => { const f = last.found.find((x) => x.kind === kind); if (f) { ignore.add(f.key); draw(); } },
+  };
+}
+
+// "due Fri 25 Dec, North field, High priority, for Omar"
+function smartSummary(read) {
+  const bits = [];
+  for (const f of read.found) {
+    if (f.kind === 'date') bits.push(`due ${f.label}`);
+    else if (f.kind === 'account') bits.push(f.label);
+    else if (f.kind === 'priority') bits.push(`${f.label} priority`);
+    else if (f.kind === 'person') bits.push(f.value ? `for ${f.value}` : 'for you');
+  }
+  return bits.join(', ');
+}
+
 function openNewTask(pre = {}) {
   const title = h('input', { id: 'nt-title', type: 'text', dir: 'auto', maxlength: '300', placeholder: 'What needs to be done?', enterkeyhint: 'done', autocomplete: 'off' });
   const account = h('select', { id: 'nt-account' }, accounts().map((a) => h('option', { value: a.id }, a.name)), h('option', { value: '' }, 'No account'));
@@ -503,18 +649,53 @@ function openNewTask(pre = {}) {
         : accountById(ui.lastAccount) ? ui.lastAccount : (accounts()[0] || {}).id || '';
   const due = h('input', { id: 'nt-due', type: 'date' });
   due.value = pre.due || '';
-  const quickRow = h('div', { class: 'quick', 'aria-label': 'Quick due dates' }, quickDates().map(([label, v]) =>
-    h('button', { type: 'button', class: 'chip', dataset: { due: v }, onclick: () => { due.value = v; mark(); } }, label)));
   const mark = () => { for (const b of quickRow.children) b.classList.toggle('is-on', b.dataset.due === due.value); };
-  due.addEventListener('change', mark);
+  const quickRow = h('div', { class: 'quick', 'aria-label': 'Quick due dates' }, quickDates().map(([label, v]) =>
+    h('button', { type: 'button', class: 'chip', dataset: { due: v }, onclick: () => { due.value = v; mark(); byHand('date'); } }, label)));
   let prio = pre.priority || 0;
-  const pseg = prioSeg((v) => { prio = v; pseg.set(v); });
+  const pseg = prioSeg((v) => { prio = v; pseg.set(v); byHand('priority'); });
   const who = h('input', { id: 'nt-who', type: 'text', dir: 'auto', list: 'people-list', autocomplete: 'off', placeholder: 'Me' });
+
+  // Smart add fills the fields from the title as you type ("fri", "#account", "!high",
+  // "@name"). Take the words out again and the field goes back to what it was. Change a
+  // field by hand and the field wins: the words then stay in the title as written.
+  const fields = {
+    date: { get: () => due.value, put: (v) => { due.value = v; mark(); } },
+    account: { get: () => account.value, put: (v) => { account.value = v; } },
+    priority: { get: () => prio, put: (v) => { prio = v; pseg.set(v); } },
+    person: { get: () => who.value, put: (v) => { who.value = v; } },
+  };
+  const before = {}, given = {};
+  const chips = h('div', { class: 'qa-row', hidden: true });
+  const reader = smartReader(title, chips, (r) => {
+    const now = {};
+    for (const f of r.found) now[f.kind] = f.value;
+    for (const [kind, F] of Object.entries(fields)) {
+      if (kind in now) {
+        if (!(kind in given)) before[kind] = F.get();
+        if (F.get() !== now[kind]) F.put(now[kind]);
+        given[kind] = now[kind];
+      } else if (kind in given) {
+        if (F.get() === given[kind]) F.put(before[kind]);
+        delete given[kind]; delete before[kind];
+      }
+    }
+  });
+  function byHand(kind) {
+    if (!(kind in given) || fields[kind].get() === given[kind]) return;
+    delete given[kind]; delete before[kind];
+    reader.skip(kind);
+  }
+  due.addEventListener('change', () => { mark(); byHand('date'); });
+  account.addEventListener('change', () => byHand('account'));
+  who.addEventListener('input', () => byHand('person'));
+
   const msg = h('p', { class: 'form-msg', role: 'alert' });
   const form = h('form', { class: 'nt', autocomplete: 'off', onsubmit: (e) => {
     e.preventDefault();
-    const name = title.value.replace(/\s+/g, ' ').trim();
-    if (!name) { msg.textContent = 'Give the task a name.'; title.focus(); return; }
+    const r = reader.now();
+    const name = r.title.replace(/\s+/g, ' ').trim();
+    if (!name) { msg.textContent = r.found.length ? 'Add a name for the task as well.' : 'Give the task a name.'; title.focus(); return; }
     const props = { title: name, account: account.value, due: due.value || '', priority: prio, assignee: who.value.trim() };
     if (pre.status && pre.status !== 'todo') props.status = pre.status;
     let id = null;
@@ -524,7 +705,8 @@ function openNewTask(pre = {}) {
     closeLayer();
     toast('Task added', { action: 'Open', onAction: () => openTask(id) });
   } },
-    field('Task', title, 'nt-title', correctBtn(() => title, { kind: 'link' })),
+    field('Task', title, 'nt-title', correctBtn(() => title, { kind: 'link' })), chips,
+    h('p', { class: 'nt-tip' }, smartHintText()),
     h('div', { class: 'fields' }, field('Account', account, 'nt-account'), field('Assigned to', who, 'nt-who')),
     field('Due', due, 'nt-due'), quickRow,
     h('div', { class: 'field field-prio' }, h('span', { class: 'lbl' }, 'Priority'), pseg.seg),
@@ -1159,7 +1341,7 @@ function openMenu() {
     store.connected() ? item('phone', 'Connect another device', 'Show a code or link for your phone or laptop', openDeviceSheet) : null,
     item('sync', store.connected() ? 'Sync and connection' : 'Connect GitHub', store.connected() ? S.cfg.repo : 'Sync between devices and attach files', store.connected() ? openSyncSheet : () => openSetup()),
     item('note', 'How it works', 'A one-minute guide', openHelp),
-    h('p', { class: 'menu-ver' }, 'My Tasks 4.0', h('br'), 'Created by ', h('b', {}, 'Ahmed Alwan')));
+    h('p', { class: 'menu-ver' }, 'My Tasks 4.1', h('br'), 'Created by ', h('b', {}, 'Ahmed Alwan')));
   openSheet({ title: 'Menu', body });
 }
 
@@ -1340,19 +1522,21 @@ function openHelp() {
   openSheet({ title: 'How it works', wide: true, body: h('div', { class: 'help' },
     h('ul', {},
       li('Add.', 'Press the red plus (New task on a computer). Give the task a name, an account, a due date, a priority and a person.'),
+      li('Smart add.', 'Type the details in the name and they fill themselves in: a date such as fri, tomorrow, next week or 25 dec, #account, !high or !low, and @name. Chips under the box show what was understood; the cross on a chip keeps those words in the name.'),
       li('Dashboard.', 'Shows what is late and what is due today, with charts of your open tasks by status, account and person. Tap a number or a bar to see those tasks.'),
       li('Board.', 'Four columns: To do, In progress, Waiting, Done. Use the three dots on a card to move it. On a computer you can also drag the card.'),
       li('Calendar.', 'Month or week. Tap a day to see what is due and to add a task for it. On a computer, drag a task to another day to change its date.'),
       li('List.', 'Today, All, Waiting and Done. Type in the box at the top for a quick task. In All, group the tasks by account, status, priority or due date, and tap a group heading to fold it away.'),
       li('Task page.', 'Tap a task to open it. Add subtasks and tick them, and the progress bar fills by itself. Write updates and attach emails, Word files, PDFs or photos up to 25 MB each.'),
       li('Finish.', 'Tap the circle. A repeating task then adds its next copy, and asks first if you tick a copy before its date.'),
+      li('Swipe.', 'On a phone, swipe a task in the list to the right to finish it, or to the left to move it to tomorrow. Each one can be undone.'),
       li('Correct.', 'Press Correct beside a title, the notes, the subtasks or an update to fix spelling and grammar. Every change is marked, and a tap on one keeps your own words.'),
       li('Reminders.', 'Menu, Reminders turns on a morning notification on this device with what is due today and what is late. Turn it on once on each device.'),
       li('Report.', 'Menu, Copy week summary gives a text you can paste into an email. Export to Excel gives every task.'),
       li('Sync.', 'Changes save to your private GitHub repo and show on your other devices within about 15 seconds. Without a connection they wait on the device and go up later.'),
       li('Older tasks.', 'Tasks finished more than 30 days ago move to List, Done, Show older finished tasks.'),
       li('Home Screen.', 'On the phone, use the browser menu to add this page to the Home Screen. It then opens like an app.')),
-    h('p', { class: 'help-by' }, 'My Tasks 4.0, created by ', h('b', {}, 'Ahmed Alwan'), '.')) });
+    h('p', { class: 'help-by' }, 'My Tasks 4.1, created by ', h('b', {}, 'Ahmed Alwan'), '.')) });
 }
 
 /* ---------- the app's mark ---------- */
@@ -1370,16 +1554,31 @@ function logoMark(size) {
 
 /* ---------- drawing everything ---------- */
 
+// While a row is being swiped, a redraw (say, from a sync) waits until the finger lifts, so
+// the row under the finger is not swapped for a new one halfway through the gesture.
+let holdDraw = false, drawWanted = false;
 function renderAll() {
+  if (holdDraw) { drawWanted = true; return; }
   renderHeader(); renderBanner(); renderNav(); renderChips(); renderView(); refreshDetail();
+}
+function releaseDraw() {
+  holdDraw = false;
+  if (drawWanted) { drawWanted = false; renderAll(); }
 }
 
 function wire() {
-  $('add-form').addEventListener('submit', (e) => { e.preventDefault(); const inp = $('add-input'); addTask(inp.value); inp.value = ''; if (!touch()) inp.focus(); });
+  const addReader = smartReader($('add-input'), $('add-chips'), null, { hint: true });
+  $('add-form').addEventListener('submit', (e) => {
+    e.preventDefault();
+    const inp = $('add-input');
+    if (addTask(addReader.now())) { inp.value = ''; addReader.clear(); }
+    if (!touch()) inp.focus();
+  });
   $('search-btn').addEventListener('click', () => { if ($('search-row').hidden) openSearch(); else { clearSearch(); renderAll(); } });
   $('search-close').addEventListener('click', () => { clearSearch(); renderAll(); });
   $('search-input').addEventListener('input', debounce(() => setQuery($('search-input').value), 150));
   $('fab').addEventListener('click', () => openNewTask({}));
+  swipeRows($('list'));
   $('side-new').addEventListener('click', () => openNewTask({}));
   $('menu-btn').addEventListener('click', openMenu);
   $('me-card').addEventListener('click', openMenu);
@@ -1417,7 +1616,7 @@ function start() {
   if ('serviceWorker' in navigator && window.isSecureContext) {
     // The service worker asks which version this page runs, so it can reload pages left on an older one.
     navigator.serviceWorker.addEventListener('message', (e) => {
-      if (e.data && e.data.type === 'version?' && e.ports && e.ports[0]) e.ports[0].postMessage({ v: 4 });
+      if (e.data && e.data.type === 'version?' && e.ports && e.ports[0]) e.ports[0].postMessage({ v: 5 });
       // A tap on a reminder while the app is open: show what is due.
       if (e.data && e.data.type === 'show' && e.data.view === 'today') showDue();
     });
