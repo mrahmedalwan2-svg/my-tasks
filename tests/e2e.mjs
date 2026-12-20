@@ -1,0 +1,673 @@
+// End-to-end checks: drives the real page in a headless browser as a laptop and
+// as a phone, against the stand-in GitHub server in mock-github.mjs.
+// Run: node tests/e2e.mjs            (needs Playwright and Chrome on this computer)
+
+import { createRequire } from 'node:module';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { startMock } from './mock-github.mjs';
+
+const require = createRequire(process.env.NPM_TOOLS || '/opt/npm-tools/');
+const { chromium } = require('playwright');
+const sharp = require('sharp');
+
+const SHOTS = process.env.SHOTS || path.join(os.tmpdir(), 'my-tasks-shots');
+fs.mkdirSync(SHOTS, { recursive: true });
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const sha256 = (buf) => crypto.createHash('sha256').update(buf).digest('hex');
+
+let failed = 0, passed = 0;
+async function step(name, fn) {
+  const t0 = Date.now();
+  try { await fn(); passed++; console.log(`  ok  ${name}  (${Date.now() - t0} ms)`); }
+  catch (e) { failed++; console.log(`FAIL  ${name}\n      ${String(e.stack || e.message || e).split('\n').slice(0, 6).join('\n      ')}`); }
+}
+function assert(cond, msg) { if (!cond) throw new Error('assert: ' + msg); }
+async function until(fn, msg = '', timeout = 9000) {
+  const t0 = Date.now(); let last;
+  while (Date.now() - t0 < timeout) {
+    try { last = await fn(); if (last) return last; } catch (e) { last = e; }
+    await sleep(80);
+  }
+  throw new Error(`timed out waiting for: ${msg}${last instanceof Error ? ` (${last.message})` : ''}`);
+}
+
+const REPO = 'tester/my-tasks-data', TOKEN = 'github_pat_TESTTOKEN';
+const mock = await startMock({ repo: REPO, token: TOKEN });
+const browser = await chromium.launch({ executablePath: process.env.CHROME || '/usr/bin/google-chrome', args: ['--no-sandbox', '--no-proxy-server'], env: { ...process.env, LC_ALL: 'C.UTF-8', LANG: 'C.UTF-8' } });
+
+const problems = [];
+async function device(name, opts) {
+  const ctx = await browser.newContext({ bypassCSP: true, acceptDownloads: true, ...opts });
+  await ctx.addInitScript(([api]) => {
+    localStorage.setItem('mytasks.api', api); localStorage.setItem('mytasks.poll', '600');
+    try { Object.defineProperty(navigator, 'clipboard', { value: { writeText: async (t) => { window.__clip = t; } }, configurable: true }); } catch (e) { /* keep the real one */ }
+  }, [mock.apiUrl]);
+  const page = await ctx.newPage();
+  page.on('pageerror', (e) => problems.push(`${name} page error: ${e.message}`));
+  page.on('console', (m) => { if (m.type() === 'error' && !/Failed to load resource|net::ERR_|status of 4\d\d|status of 5\d\d/.test(m.text())) problems.push(`${name} console: ${m.text()}`); });
+  return { ctx, page, name };
+}
+const laptop = await device('laptop', { viewport: { width: 1440, height: 900 } });
+const phone = await device('phone', { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, deviceScaleFactor: 2,
+  userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1' });
+
+const rowOf = (page, title) => page.locator('.row', { has: page.locator('.row-title', { hasText: title }) });
+const remote = () => mock.json('active.json');
+const remoteTask = (title) => Object.values((remote() || { tasks: {} }).tasks).find((t) => t.title === title);
+const pill = (page) => page.locator('#sync-btn .sync-text').textContent();
+const synced = (page) => until(async () => (await pill(page)) === 'Synced' && !(await page.evaluate(async () => (await import('./js/store.js')).isDirty())), 'synced');
+async function add(page, title) { await page.fill('#add-input', title); await page.press('#add-input', 'Enter'); await until(() => rowOf(page, title).count(), `row "${title}"`); }
+async function view(page, v) { await page.click(`.tab[data-view="${v}"]`); }
+async function openTask(page, title) { await rowOf(page, title).locator('.row-main').click(); await until(() => page.locator('#detail-col.is-open .d-title').count(), 'task page'); }
+async function closeTask(page) { await page.locator('.detail-top .icon-btn').first().click(); await until(async () => !(await page.locator('#detail-col.is-open').count()), 'task page closed'); }
+const shot = (page, name) => page.screenshot({ path: path.join(SHOTS, name + '.png') });
+
+/* ---------- sample files ---------- */
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'mt-files-'));
+const files = {
+  docx: path.join(tmp, 'Method statement Rev 2.docx'),
+  msg: path.join(tmp, 'RE Method comments.msg'),
+  png: path.join(tmp, 'site photo.png'),
+  pdf: path.join(tmp, 'Lab report (final).pdf'),
+};
+// A file with an Arabic name is passed to the page as bytes (this test computer's file system has no Unicode names).
+const arabic = { name: 'تقرير المختبر.txt', mimeType: 'text/plain', buffer: Buffer.from('نتيجة الفحص: مطابق\n') };
+const original = (key) => (key === 'ar' ? arabic.buffer : fs.readFileSync(files[key]));
+const nameOf = (key) => (key === 'ar' ? arabic.name : path.basename(files[key]));
+fs.writeFileSync(files.docx, Buffer.concat([Buffer.from('PK\x03\x04'), crypto.randomBytes(230000)]));
+fs.writeFileSync(files.msg, Buffer.concat([Buffer.from([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]), crypto.randomBytes(90000)]));
+await sharp({ create: { width: 900, height: 600, channels: 3, background: { r: 204, g: 0, b: 0 } } }).png().toFile(files.png);
+fs.writeFileSync(files.pdf, '%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Count 1/Kids[3 0 R]>>endobj\n3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]>>endobj\ntrailer<</Root 1 0 R>>\n%%EOF\n');
+
+/* ---------- the checks ---------- */
+
+await step('first visit: setup sheet opens; a wrong token and a wrong repo are explained', async () => {
+  await laptop.page.goto(mock.siteUrl);
+  await until(() => laptop.page.locator('.sheet-h h2', { hasText: 'Connect to GitHub' }).count(), 'setup sheet');
+  const href = await laptop.page.locator('.steps a.btn').getAttribute('href');
+  const u = new URL(href);
+  assert(u.origin + u.pathname === 'https://github.com/settings/personal-access-tokens/new', 'token link target: ' + href);
+  assert(u.searchParams.get('contents') === 'write' && u.searchParams.get('expires_in') === '366' && u.searchParams.get('name').length <= 40, 'token link parameters: ' + href);
+  await shot(laptop.page, '01-laptop-setup');
+  await laptop.page.fill('#s-repo', REPO); await laptop.page.fill('#s-token', 'wrong-token');
+  await laptop.page.click('.setup button[type=submit]');
+  await until(async () => /did not accept this token/.test(await laptop.page.locator('.form-msg').textContent()), 'bad token message');
+  await laptop.page.fill('#s-repo', 'tester/other-repo'); await laptop.page.fill('#s-token', TOKEN);
+  await laptop.page.click('.setup button[type=submit]');
+  await until(async () => /cannot see tester\/other-repo/.test(await laptop.page.locator('.form-msg').textContent()), 'wrong repo message');
+  await laptop.page.fill('#s-repo', ' https://github.com/tester/my-tasks-data.git ');
+  await laptop.page.click('.setup button[type=submit]');
+  await until(async () => !(await laptop.page.locator('.overlay').count()), 'sheet closes after connecting');
+  await synced(laptop.page);
+  assert(mock.state.files.size === 0, 'nothing is written to an empty repo before there is something to save');
+});
+
+await step('adding tasks saves them to the data repo; Today gives a due date', async () => {
+  await add(laptop.page, 'Reply to the client about the test method');
+  await view(laptop.page, 'all');
+  await add(laptop.page, 'Check the month-end invoices');
+  await until(() => remoteTask('Check the month-end invoices'), 'second task on GitHub');
+  const a = remoteTask('Reply to the client about the test method');
+  const today = await laptop.page.evaluate(async () => (await import('./js/model.js')).today());
+  assert(a.due === today, 'task added from Today is due today');
+  assert(remoteTask('Check the month-end invoices').due === '', 'task added from All has no date');
+  assert((await laptop.page.locator('[data-stat="today"]').textContent()) === '1', 'Due today shows 1');
+  const text = mock.text('active.json');
+  assert(text.split('\n').length >= 6 && text.endsWith('}}\n'), 'file is written one task per line');
+});
+
+let setupLink = '';
+await step('the phone connects with the setup link, and the link is removed from the address', async () => {
+  await laptop.page.click('#menu-btn');
+  await laptop.page.locator('.menu-row', { hasText: 'Connect another device' }).click();
+  await until(() => laptop.page.locator('.qr svg path').count(), 'QR code drawn');
+  await shot(laptop.page, '02-laptop-connect-device');
+  await laptop.page.locator('.sheet .btn', { hasText: 'Copy the link' }).click();
+  setupLink = await until(() => laptop.page.evaluate(() => window.__clip), 'copied link');
+  assert(setupLink.startsWith(mock.siteUrl + '#setup='), 'link shape: ' + setupLink.slice(0, 60));
+  await laptop.page.locator('.sheet-h .icon-btn').click();
+  await phone.page.goto(setupLink);
+  await until(() => phone.page.locator('.sheet-h h2', { hasText: 'Connect this device?' }).count(), 'phone asks before connecting');
+  assert(!(await phone.page.evaluate(() => location.hash)), 'token is no longer in the address bar');
+  assert((await phone.page.locator('.ask-text').textContent()).includes(REPO), 'the question names the repo');
+  await shot(phone.page, '03-phone-connect-question');
+  await phone.page.locator('.sheet .btn-main').click();
+  await view(phone.page, 'all');
+  await until(() => rowOf(phone.page, 'Check the month-end invoices').count(), 'laptop tasks appear on the phone');
+  await synced(phone.page);
+});
+
+await step('a change on the phone shows on the laptop without reloading', async () => {
+  await openTask(phone.page, 'Check the month-end invoices');
+  await phone.page.click('.seg-b[data-status="doing"]');
+  await phone.page.fill('.comp-text', 'Asked finance for the order numbers');
+  await phone.page.locator('.comp-row .btn-main').click();
+  await until(() => phone.page.locator('.tl-text', { hasText: 'Asked finance for the order numbers' }).count(), 'update on the phone');
+  await shot(phone.page, '04-phone-task');
+  await until(() => rowOf(laptop.page, 'Check the month-end invoices').locator('.row-last', { hasText: 'Asked finance' }).count(), 'update reaches the laptop');
+  await until(async () => (await laptop.page.locator('[data-stat="doing"]').textContent()) === '1', 'In progress count on the laptop');
+  await phone.page.goBack();
+  await until(async () => !(await phone.page.locator('#detail-col.is-open').count()), 'Back closes the task page on the phone');
+});
+
+await step('edits made on two devices while one is offline are both kept', async () => {
+  const title = 'Reply to the client about the test method';
+  await laptop.ctx.setOffline(true);
+  await view(laptop.page, 'all');
+  await openTask(laptop.page, title);
+  await laptop.page.fill('#f-notes', 'Keep the first method as a screen. See clause 4.7.');
+  await laptop.page.fill('#f-who', 'Sam');
+  await laptop.page.locator('#f-who').blur();
+  await until(async () => (await pill(laptop.page)) === 'Offline', 'laptop shows Offline');
+  await shot(laptop.page, '05-laptop-offline-split');
+  await openTask(phone.page, title);
+  await phone.page.click('.seg-b[data-status="waiting"]');
+  await phone.page.fill('.comp-text', 'Sent the reply, waiting for their answer');
+  await phone.page.locator('.comp-row .btn-main').click();
+  await synced(phone.page);
+  await phone.page.goBack();
+  await laptop.ctx.setOffline(false);
+  await laptop.page.evaluate(() => window.dispatchEvent(new Event('online')));
+  await synced(laptop.page);
+  const t = await until(() => { const x = remoteTask(title); return x && x.notes && x.status === 'waiting' ? x : null; }, 'merged task on GitHub');
+  assert(t.notes === 'Keep the first method as a screen. See clause 4.7.' && t.waitingOn === 'Sam', 'laptop fields kept');
+  assert(Object.values(t.updates).some((u) => u.text === 'Sent the reply, waiting for their answer'), 'phone update kept');
+  await until(() => laptop.page.locator('.tl-text', { hasText: 'Sent the reply' }).count(), 'phone update shows in the open task on the laptop');
+  await until(async () => (await laptop.page.locator('.seg-b.is-on').getAttribute('data-status')) === 'waiting', 'status on the laptop follows the phone');
+  assert((await laptop.page.inputValue('#f-notes')).includes('clause 4.7'), 'notes still in the field');
+  await view(phone.page, 'waiting');
+  await until(() => phone.page.locator('.sec-h', { hasText: 'Sam' }).count(), 'Waiting view groups by person on the phone');
+  await shot(phone.page, '06-phone-waiting');
+});
+
+let taskId = '';
+await step('attach Word, Outlook, picture, PDF and an Arabic-named file; bytes on GitHub are identical', async () => {
+  const title = 'Reply to the client about the test method';
+  taskId = remoteTask(title).id;
+  await laptop.page.setInputFiles('#file-input', [files.docx, files.msg, files.png, files.pdf]);
+  await until(async () => (await laptop.page.locator('.pend').count()) === 4, 'four files waiting');
+  await laptop.page.setInputFiles('#file-input', [arabic]);
+  await until(async () => (await laptop.page.locator('.pend').count()) === 5, 'five files waiting');
+  await laptop.page.fill('.comp-text', 'Final method statement and the email with their comments');
+  await laptop.page.locator('.composer .comp-row .btn-main').click();
+  await until(async () => (await laptop.page.locator('.tl .file').count()) === 5, 'five files in the update', 20000);
+  await synced(laptop.page);
+  const t = remoteTask(title);
+  const u = Object.values(t.updates).find((x) => x.text && x.text.startsWith('Final method'));
+  assert(u && u.files.length === 5, 'update lists five files');
+  for (const key of ['docx', 'msg', 'png', 'pdf', 'ar']) {
+    const rec = u.files.find((f) => f.name === nameOf(key));
+    assert(rec, 'record for ' + key);
+    assert(rec.path.startsWith(`files/${taskId}/`) && /^[\x20-\x7e]+$/.test(rec.path), 'safe path: ' + rec.path);
+    const stored = mock.state.files.get(rec.path);
+    assert(stored && sha256(stored) === sha256(original(key)), 'bytes match for ' + key);
+  }
+  await shot(laptop.page, '07-laptop-task-with-files');
+});
+
+await step('the phone opens the picture and downloads the Word file and the Outlook email unchanged', async () => {
+  const title = 'Reply to the client about the test method';
+  await view(phone.page, 'all');
+  await until(() => rowOf(phone.page, title).locator('.row-meta .tag', { hasText: '5' }).count(), 'file count on the phone row');
+  await openTask(phone.page, title);
+  await phone.page.locator('.file', { hasText: 'site photo.png' }).click();
+  await until(() => phone.page.evaluate(() => { const i = document.querySelector('.file-view img'); return i && i.complete && i.naturalWidth === 900; }), 'picture shown at full size');
+  await shot(phone.page, '08-phone-picture');
+  await phone.page.goBack();
+  for (const key of ['docx', 'msg', 'ar']) {
+    const name = nameOf(key);
+    await until(async () => !(await phone.page.locator('.overlay').count()), 'sheet closed');
+    await phone.page.locator('.file', { hasText: name }).click();
+    const btn = phone.page.locator('.sheet .btn', { hasText: 'Download' });
+    await until(() => btn.count(), 'Download button for ' + name);
+    const [dl] = await Promise.all([phone.page.waitForEvent('download'), btn.click()]);
+    assert(dl.suggestedFilename() === name, `download name: ${dl.suggestedFilename()}`);
+    const got = fs.readFileSync(await dl.path());
+    assert(sha256(got) === sha256(original(key)), 'downloaded bytes match for ' + key);
+    await phone.page.goBack();
+  }
+  await until(async () => !(await phone.page.locator('.overlay').count()), 'sheet closed');
+  await phone.page.goBack();
+});
+
+await step('if the usual download address fails, the file still comes through by its version id', async () => {
+  const title = 'Reply to the client about the test method';
+  mock.state.mode.rawDown = true;
+  const ctx = await browser.newContext({ viewport: { width: 1200, height: 800 }, bypassCSP: true, acceptDownloads: true });
+  await ctx.addInitScript(([api, cfg]) => { localStorage.setItem('mytasks.api', api); localStorage.setItem('mytasks.poll', '600'); localStorage.setItem('mytasks.cfg', cfg); }, [mock.apiUrl, JSON.stringify({ repo: REPO, token: TOKEN })]);
+  const page = await ctx.newPage();
+  await page.goto(mock.siteUrl);
+  await view(page, 'all');
+  await openTask(page, title);
+  await page.locator('.file', { hasText: nameOf('docx') }).click();
+  const btn = page.locator('.sheet .btn', { hasText: 'Download' });
+  await until(() => btn.count(), 'file loaded through the second address', 15000);
+  const [dl] = await Promise.all([page.waitForEvent('download'), btn.click()]);
+  assert(sha256(fs.readFileSync(await dl.path())) === sha256(original('docx')), 'bytes match');
+  mock.state.mode.rawDown = false;
+  await ctx.close();
+});
+
+await step('PDF opens in a tab with a fixed safe type', async () => {
+  await laptop.page.locator('.file', { hasText: 'Lab report (final).pdf' }).click();
+  const link = laptop.page.locator('.sheet a.btn', { hasText: 'Open' });
+  await until(() => link.count(), 'Open link');
+  const type = await laptop.page.evaluate(async () => { const a = document.querySelector('.sheet a.btn'); const r = await fetch(a.href); return (await r.blob()).type; });
+  assert(type === 'application/pdf', 'type is ' + type);
+  await laptop.page.locator('.sheet-h .icon-btn').click();
+  await until(async () => !(await laptop.page.locator('.overlay').count()), 'sheet closed');
+});
+
+await step('search finds a task by update text and by file name', async () => {
+  await laptop.page.click('#search-btn');
+  await laptop.page.fill('#search-input', 'statement rev');
+  await until(async () => (await laptop.page.locator('.row').count()) === 1 && (await rowOf(laptop.page, 'Reply to the client').count()) === 1, 'one hit by file name');
+  await laptop.page.fill('#search-input', 'finance order');
+  await until(async () => (await laptop.page.locator('.row').count()) === 1 && (await rowOf(laptop.page, 'Check the month-end invoices').count()) === 1, 'one hit by update text');
+  await laptop.page.fill('#search-input', 'zzz-nothing');
+  await until(() => laptop.page.locator('.empty-t', { hasText: 'Nothing matches' }).count(), 'empty result');
+  await laptop.page.click('#search-close');
+});
+
+await step('text typed into a task can never run as code', async () => {
+  const evil = '<img src=x onerror="window.__xss=1"><script>window.__xss=2</script>';
+  await add(laptop.page, evil);
+  await openTask(laptop.page, evil);
+  await laptop.page.fill('.comp-text', evil + ' https://example.com/a?b=1.');
+  await laptop.page.locator('.composer .comp-row .btn-main').click();
+  await until(() => laptop.page.locator('.tl-text a[href="https://example.com/a?b=1"]').count(), 'link made clickable, full stop left out');
+  await sleep(300);
+  assert((await laptop.page.evaluate(() => window.__xss)) === undefined, 'no script ran');
+  assert((await rowOf(laptop.page, evil).locator('.row-title').textContent()) === evil, 'shown as plain text');
+  assert((await laptop.page.locator('.tl-text a').getAttribute('rel')) === 'noopener noreferrer', 'links open safely');
+  await until(() => rowOf(phone.page, evil).count(), 'reaches the phone as text');
+  assert((await phone.page.evaluate(() => window.__xss)) === undefined, 'no script ran on the phone');
+});
+
+await step('deleting an update removes its files from the repo; deleting a task removes it everywhere', async () => {
+  const title = 'Reply to the client about the test method';
+  await view(laptop.page, 'all');
+  await openTask(laptop.page, title);
+  const before = [...mock.state.files.keys()].filter((k) => k.startsWith('files/')).length;
+  assert(before === 5, 'five stored files before, got ' + before);
+  await laptop.page.locator('.tl', { hasText: 'Final method' }).locator('.icon-btn').click();
+  await laptop.page.locator('.menu-item', { hasText: 'Delete update' }).click();
+  await until(() => laptop.page.locator('.ask-text', { hasText: '5 attached files' }).count(), 'warning counts the files');
+  await laptop.page.locator('.sheet .btn-danger').click();
+  await until(() => [...mock.state.files.keys()].filter((k) => k.startsWith('files/')).length === 0, 'files removed from the repo');
+  await synced(laptop.page);
+  const evil = '<img src=x onerror="window.__xss=1"><script>window.__xss=2</script>';
+  await openTask(laptop.page, evil);
+  await laptop.page.locator('.detail-top .icon-btn').last().click();
+  await laptop.page.locator('.menu-item', { hasText: 'Delete task' }).click();
+  await laptop.page.locator('.sheet .btn-danger').click();
+  await until(async () => !(await rowOf(laptop.page, evil).count()), 'gone on the laptop');
+  await until(async () => !(await rowOf(phone.page, evil).count()), 'gone on the phone');
+  await until(() => { const t = Object.values(remote().tasks).find((x) => x.gone === 'deleted'); return !!t; }, 'delete marker on GitHub');
+});
+
+await step('a weekly task makes its next copy when finished, and Undo takes both back', async () => {
+  await view(laptop.page, 'all');
+  await add(laptop.page, 'Weekly status report');
+  await openTask(laptop.page, 'Weekly status report');
+  await laptop.page.selectOption('#f-repeat', 'weekly');
+  const M = await laptop.page.evaluate(async () => { const m = await import('./js/model.js'); const t = m.today(); return { today: t, thu: m.endOfWorkWeek(t), next: m.nextDue(m.endOfWorkWeek(t), 'weekly', t) }; });
+  await laptop.page.fill('#f-due', M.thu);
+  await laptop.page.locator('#f-due').blur();
+  await closeTask(laptop.page);
+  await rowOf(laptop.page, 'Weekly status report').locator('.ring-btn').click();
+  await until(async () => (await rowOf(laptop.page, 'Weekly status report').count()) === 1, 'one open copy in All');
+  await synced(laptop.page);
+  const copies = Object.values(remote().tasks).filter((t) => t.title === 'Weekly status report');
+  assert(copies.length === 2, 'two records: finished one and next one');
+  const next = copies.find((t) => t.status === 'todo');
+  assert(next.due === M.next && next.repeat === 'weekly', `next copy is due ${next.due}, expected ${M.next}`);
+  await laptop.page.locator('.toast button', { hasText: 'Undo' }).click().catch(() => {});
+  await synced(laptop.page);
+  const after = Object.values(remote().tasks).filter((t) => t.title === 'Weekly status report' && !t.gone);
+  assert(after.length === 1 && after[0].status === 'todo', 'Undo leaves the single original, open');
+});
+
+await step('accounts: add one, rename it, file a task under it, filter by it', async () => {
+  await laptop.page.click('#menu-btn');
+  await laptop.page.locator('.menu-row', { hasText: 'Accounts' }).click();
+  await laptop.page.locator('.sheet .btn', { hasText: 'Add account' }).click();
+  const inputs = laptop.page.locator('.acc-row input');
+  await until(async () => (await inputs.count()) === 2, 'two accounts');
+  await inputs.nth(1).fill('North field');
+  await inputs.nth(1).blur();
+  await laptop.page.locator('.sheet-h .icon-btn').click();
+  await until(() => laptop.page.locator('.chip', { hasText: 'North field' }).count(), 'chip for the new account');
+  await openTask(laptop.page, 'Check the month-end invoices');
+  await laptop.page.selectOption('#f-account', { label: 'North field' });
+  await closeTask(laptop.page);
+  await laptop.page.locator('.chip', { hasText: 'North field' }).click();
+  await until(async () => (await laptop.page.locator('.row').count()) === 1 && (await rowOf(laptop.page, 'Check the month-end invoices').count()) === 1, 'filter shows only that account');
+  await add(laptop.page, 'New task while filtered');
+  await synced(laptop.page);
+  const acc = remote().settings.accounts.find((a) => a.name === 'North field');
+  assert(remoteTask('New task while filtered').account === acc.id, 'a task added under a filter takes that account');
+  await until(() => phone.page.locator('.chip', { hasText: 'North field' }).count(), 'account reaches the phone');
+  await laptop.page.locator('.chip', { hasText: 'All accounts' }).click();
+});
+
+await step('expired token: changes stay on the device and go up after reconnecting', async () => {
+  mock.state.mode.auth401 = true;
+  await until(() => laptop.page.locator('.banner.is-bad', { hasText: 'needs a new token' }).count(), 'banner about the token');
+  assert((await pill(laptop.page)) === 'Sign in again', 'pill says Sign in again');
+  await add(laptop.page, 'Added while signed out');
+  await shot(laptop.page, '09-laptop-token-expired');
+  await sleep(1500);
+  assert(!remoteTask('Added while signed out'), 'not on GitHub yet');
+  mock.state.mode.auth401 = false;
+  await laptop.page.locator('.banner .link-btn', { hasText: 'Reconnect' }).click();
+  await laptop.page.fill('#s-token', TOKEN);
+  await laptop.page.click('.setup button[type=submit]');
+  await until(() => remoteTask('Added while signed out'), 'task saved after reconnecting');
+  await synced(laptop.page);
+  // The phone used the same token, so it asks too. It reconnects the same way.
+  await until(() => phone.page.locator('.banner.is-bad', { hasText: 'needs a new token' }).count(), 'phone also asks for a token');
+  await shot(phone.page, '09b-phone-token-expired');
+  await phone.page.locator('.banner .link-btn', { hasText: 'Reconnect' }).click();
+  await phone.page.fill('#s-token', TOKEN);
+  await phone.page.click('.setup button[type=submit]');
+  await until(() => rowOf(phone.page, 'Added while signed out').count(), 'and it reaches the phone', 15000);
+  await synced(phone.page);
+});
+
+await step('a token without write permission is explained, then recovers', async () => {
+  mock.state.mode.readOnly = true;
+  await add(laptop.page, 'Added with a read-only token');
+  await until(() => laptop.page.locator('.banner.is-bad', { hasText: 'Read and write' }).count(), 'banner explains the permission');
+  mock.state.mode.readOnly = false;
+  await until(() => remoteTask('Added with a read-only token'), 'saved once the permission is right');
+  await synced(laptop.page);
+});
+
+await step('GitHub refusing a save (409 twice, then a 500 error) does not lose the change', async () => {
+  mock.state.mode.failSeq = [409, 409, 500];
+  await add(laptop.page, 'Saved through two conflicts and a server error');
+  await until(() => remoteTask('Saved through two conflicts and a server error'), 'saved on the next try', 15000);
+  assert(mock.state.mode.failSeq.length === 0, 'all three refusals were met');
+  await synced(laptop.page);
+  await until(async () => !(await laptop.page.locator('.banner.is-bad').count()), 'no error message is left behind');
+  // a save that GitHub keeps refusing is reported with GitHub's own reason, and goes through once it stops
+  mock.state.mode.failSeq = Array(14).fill(422);
+  await add(laptop.page, 'Refused many times');
+  await until(() => laptop.page.locator('.banner.is-bad', { hasText: 'did not take the save yet (simulated failure)' }).count(), 'the reason is shown', 20000);
+  mock.state.mode.failSeq = [];
+  await until(() => remoteTask('Refused many times'), 'saved once GitHub accepts', 15000);
+  await synced(laptop.page);
+  // a file that vanished on GitHub while this device still holds its version id: 404 instead of 422
+  mock.state.mode.missingShaStatus = 404;
+  mock.state.files.delete('active.json');
+  await add(laptop.page, 'Saved after the file went missing');
+  await until(() => remoteTask('Saved after the file went missing') && remoteTask('Check the month-end invoices'), 'file written again with everything in it', 15000);
+  mock.state.mode.missingShaStatus = 422;
+  await synced(laptop.page);
+});
+
+await step('finished tasks older than 30 days move to a monthly file and can be brought back', async () => {
+  const data = remote();
+  const now = Date.now(); const doneAt = now - 45 * 86400000;
+  const id = 'told' + now.toString(36);
+  data.tasks[id] = { id, title: 'Old finished task', account: '', status: 'done', priority: 0, due: '', waitingOn: '', notes: 'kept', repeat: '', statusAt: doneAt, doneAt, createdAt: doneAt - 86400000, updatedAt: doneAt,
+    m: { title: doneAt, status: doneAt, doneAt, statusAt: doneAt }, updates: { u1: { id: 'u1', at: doneAt, text: 'closing note', kind: 'note', files: [], updatedAt: doneAt } } };
+  mock.write('active.json', JSON.stringify(data));
+  await laptop.page.evaluate(() => localStorage.removeItem('mytasks.archived'));
+  const month = await laptop.page.evaluate(async (ts) => (await import('./js/model.js')).monthOf(ts), doneAt);
+  await until(() => mock.json(`archive/${month}.json`), 'monthly archive file written', 15000);
+  assert(mock.json(`archive/${month}.json`).tasks[id].updates.u1.text === 'closing note', 'archived with its updates');
+  await until(() => remote().tasks[id] && remote().tasks[id].gone === 'archived', 'main file keeps only a marker');
+  await synced(laptop.page);
+  await view(laptop.page, 'done');
+  await laptop.page.locator('.older .btn', { hasText: 'Show older' }).click();
+  await laptop.page.locator('.sec-h.is-btn').first().click();
+  await until(() => rowOf(laptop.page, 'Old finished task').count(), 'old task listed');
+  await rowOf(laptop.page, 'Old finished task').locator('.row-main').click();
+  await until(() => laptop.page.locator('.tl-text', { hasText: 'closing note' }).count(), 'its update is readable');
+  await shot(laptop.page, '10-laptop-older-task');
+  await laptop.page.locator('.btn', { hasText: 'Move back to To do' }).click();
+  await until(() => remote().tasks[id] && remote().tasks[id].status === 'todo', 'back in the main file as To do', 15000);
+  await until(() => !mock.json(`archive/${month}.json`).tasks[id], 'removed from the archive file');
+  await view(laptop.page, 'all');
+  await until(() => rowOf(laptop.page, 'Old finished task').count(), 'back in All');
+  await until(() => rowOf(phone.page, 'Old finished task').count(), 'and on the phone', 15000);
+});
+
+await step('starter tasks show a one-time note and can be kept', async () => {
+  const data = remote(); const now = Date.now();
+  data.tasks.tstarter1 = { id: 'tstarter1', title: 'Starter item', account: '', status: 'todo', priority: 0, due: '', waitingOn: '', notes: '', repeat: '', statusAt: now, doneAt: 0, starter: 1, createdAt: now, updatedAt: now, m: { title: now, starter: now }, updates: {} };
+  mock.write('active.json', JSON.stringify(data));
+  await until(() => laptop.page.locator('.banner', { hasText: '1 starter task was loaded' }).count(), 'starter note');
+  await laptop.page.locator('.banner .link-btn', { hasText: 'Keep them' }).click();
+  await until(async () => !(await laptop.page.locator('.banner').count()), 'note goes away');
+  await until(() => remote().tasks.tstarter1.starter === 0, 'flag cleared on GitHub');
+});
+
+await step('week summary, Excel export and backup produce real content', async () => {
+  await laptop.page.click('#menu-btn');
+  await laptop.page.locator('.menu-row', { hasText: 'Copy week summary' }).click();
+  const txt = await until(() => laptop.page.evaluate(() => (window.__clip && window.__clip.startsWith('Week summary') ? window.__clip : '')), 'summary copied');
+  assert(txt.includes('North field') && txt.includes('Check the month-end invoices'), 'summary names the account and task:\n' + txt);
+  await until(async () => !(await laptop.page.locator('.overlay').count()), 'menu closed');
+  await laptop.page.click('#menu-btn');
+  const [csv] = await Promise.all([laptop.page.waitForEvent('download'), laptop.page.locator('.menu-row', { hasText: 'Export to Excel' }).click()]);
+  const csvText = fs.readFileSync(await csv.path(), 'utf8');
+  assert(/^my-tasks-\d{4}-\d{2}-\d{2}\.csv$/.test(csv.suggestedFilename()) && csvText.charCodeAt(0) === 0xfeff && csvText.includes('"Check the month-end invoices","North field","In progress"'), 'csv content');
+  await until(async () => !(await laptop.page.locator('.overlay').count()), 'menu closed');
+  await laptop.page.click('#menu-btn');
+  const [bak] = await Promise.all([laptop.page.waitForEvent('download'), laptop.page.locator('.menu-row', { hasText: 'Download a backup' }).click()]);
+  const b = JSON.parse(fs.readFileSync(await bak.path(), 'utf8'));
+  assert(Object.keys(b.tasks).length >= 5 && b.settings.accounts.length === 2, 'backup holds the tasks and accounts');
+});
+
+await step('a data file over 1 MB still loads and saves (GitHub sends it without content)', async () => {
+  const data = remote(); const now = Date.now();
+  for (let i = 0; i < 900; i++) { const id = 'tbulk' + i; data.tasks[id] = { id, title: 'Bulk task ' + i, account: '', status: 'todo', priority: 0, due: '', waitingOn: '', notes: 'x'.repeat(1100), repeat: '', statusAt: now, doneAt: 0, createdAt: now + i, updatedAt: now, m: { title: now }, updates: {} }; }
+  mock.write('active.json', JSON.stringify(data));
+  assert(mock.state.files.get('active.json').length > 1048576, 'file is over 1 MB');
+  await until(async () => (await laptop.page.locator('.tab[data-view="all"] small').textContent()) >= '900', 'all tasks loaded on the laptop', 20000);
+  await add(laptop.page, 'Added after the big load');
+  await until(() => remoteTask('Added after the big load') && Object.keys(remote().tasks).length > 900, 'saved without dropping anything', 20000);
+  await synced(laptop.page);
+  // tidy up so the screenshots below show a normal list
+  const d2 = remote(); for (const k of Object.keys(d2.tasks)) if (k.startsWith('tbulk')) d2.tasks[k] = { id: k, gone: 'deleted', updatedAt: Date.now() };
+  mock.write('active.json', JSON.stringify(d2));
+  await until(async () => Number(await laptop.page.locator('.tab[data-view="all"] small').textContent()) < 50, 'bulk tasks removed', 20000);
+  await synced(laptop.page);
+});
+
+await step('reload keeps everything, including while offline', async () => {
+  await phone.ctx.setOffline(true);
+  await add(phone.page, 'Added on the phone with no signal');
+  await sleep(500);
+  await phone.ctx.setOffline(false);
+  // reload while GitHub cannot be reached: the task must still be there, from the copy on the device
+  mock.state.mode.down = true;
+  await phone.page.reload();
+  await view(phone.page, 'all');
+  await until(() => rowOf(phone.page, 'Added on the phone with no signal').count(), 'task survives a reload with no connection');
+  assert((await pill(phone.page)) === 'Offline', 'pill says Offline');
+  await shot(phone.page, '11-phone-offline-list');
+  mock.state.mode.down = false;
+  await until(() => remoteTask('Added on the phone with no signal'), 'sent once GitHub is reachable', 15000);
+  await synced(phone.page);
+});
+
+await step('disconnect removes the token and the local copy from the device', async () => {
+  await phone.page.click('#sync-btn');
+  await phone.page.locator('.sheet .btn-danger', { hasText: 'Disconnect' }).click();
+  await phone.page.locator('.sheet .btn-danger', { hasText: 'Disconnect' }).last().click();
+  await until(() => phone.page.locator('.sheet-h h2', { hasText: 'Connect to GitHub' }).count(), 'back to the setup sheet');
+  const left = await phone.page.evaluate(() => ({ cfg: localStorage.getItem('mytasks.cfg'), data: localStorage.getItem('mytasks.data') }));
+  assert(left.cfg === null && left.data === null, 'nothing left on the device');
+  assert(remoteTask('Check the month-end invoices'), 'data on GitHub untouched');
+});
+
+await step('a public data repo is refused', async () => {
+  mock.state.isPrivate = false;
+  await phone.page.fill('#s-repo', REPO); await phone.page.fill('#s-token', TOKEN);
+  await phone.page.click('.setup button[type=submit]');
+  await until(async () => /public repo/.test(await phone.page.locator('.form-msg').textContent()), 'refusal message');
+  mock.state.isPrivate = true;
+  // Connect by pasting the setup link into the token box, with the repo box empty.
+  await phone.page.fill('#s-repo', ''); await phone.page.fill('#s-token', setupLink);
+  await phone.page.click('.setup button[type=submit]');
+  await until(async () => !(await phone.page.locator('.overlay').count()), 'connects with a pasted link once the repo is private');
+  await synced(phone.page);
+  assert((await phone.page.evaluate(() => JSON.parse(localStorage.getItem('mytasks.cfg')).repo)) === REPO, 'repo taken from the pasted link');
+});
+
+await step('with the page security policy on: loads clean, works on the device alone, QR code draws', async () => {
+  const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+  const page = await ctx.newPage();
+  const errs = [];
+  page.on('console', (m) => { if (m.type() === 'error') errs.push(m.text()); });
+  page.on('pageerror', (e) => errs.push(e.message));
+  await page.goto(mock.siteUrl);
+  await until(() => page.locator('.sheet-h h2', { hasText: 'Connect to GitHub' }).count(), 'setup sheet under the policy');
+  await shot(page, '12-phone-setup');
+  await page.locator('.setup .btn', { hasText: 'Not now' }).click();
+  await until(async () => !(await page.locator('.overlay').count()), 'sheet closed');
+  await add(page, 'Local only task');
+  assert((await pill(page)) === 'This device only', 'pill says This device only');
+  await until(() => page.locator('.banner', { hasText: 'saved on this device only' }).count(), 'note about connecting');
+  await shot(page, '13-phone-local-only');
+  const qr = await page.evaluate(async () => { const { makeQr } = await import('./js/qr.js'); const svg = await makeQr('https://example.github.io/my-tasks/#setup=' + 'A'.repeat(180)); return svg.querySelector('path').getAttribute('d').length; });
+  assert(qr > 2000, 'QR path drawn');
+  assert(errs.length === 0, 'console errors: ' + errs.join(' | '));
+  await ctx.close();
+});
+
+await step('an attached email (.eml and Outlook .msg) is readable on the phone, with its own attachments', async () => {
+  const inner = crypto.randomBytes(3000);
+  const eml = [
+    'From: =?UTF-8?B?2KPYrdmF2K8=?= <sender@example.com>', 'To: First Person <one@example.com>, two@example.com', 'Cc: "Third, Person" <three@example.com>',
+    'Subject: =?UTF-8?Q?RE:_Test_method_=E2=80=93_=D8=AA=D9=82=D8=B1=D9=8A=D8=B1?=', 'Date: Sat, 19 Dec 2026 09:30:00 +0400', 'MIME-Version: 1.0',
+    'Content-Type: multipart/mixed; boundary="mix"', '', '--mix', 'Content-Type: multipart/alternative; boundary="alt"', '',
+    '--alt', 'Content-Type: text/plain; charset=UTF-8', 'Content-Transfer-Encoding: quoted-printable', '', 'Dear team,=0D=0AThe test result is attached =E2=9C=93. See https://example.com/r/1=', '23 for details.', '',
+    '--alt', 'Content-Type: text/html; charset=UTF-8', '', '<html><body><p>Dear team,</p><script>window.__mailxss=1</script><img src=x onerror="window.__mailxss=2"></body></html>', '--alt--',
+    '--mix', 'Content-Type: application/vnd.openxmlformats-officedocument.wordprocessingml.document; name="result.docx"', 'Content-Disposition: attachment; filename="result.docx"', 'Content-Transfer-Encoding: base64', '',
+    inner.toString('base64').replace(/(.{76})/g, '$1\r\n'), '--mix--', ''].join('\r\n');
+  const samples = process.env.MSG_SAMPLES || '';
+  const haveMsg = !!samples && fs.existsSync(path.join(samples, 'attachmentsOrder.msg'));
+  await view(laptop.page, 'all');
+  await add(laptop.page, 'Email preview check');
+  await openTask(laptop.page, 'Email preview check');
+  const list = [{ name: 'RE Test method.eml', mimeType: 'message/rfc822', buffer: Buffer.from(eml) }];
+  if (haveMsg) for (const f of ['attachmentsOrder.msg', 'Hello +CJK.msg', 'newOutlook Microsoft Outlook test.msg']) list.push({ name: f, mimeType: 'application/vnd.ms-outlook', buffer: fs.readFileSync(path.join(samples, f)) });
+  await laptop.page.setInputFiles('#file-input', list);
+  await laptop.page.locator('.composer .comp-row .btn-main').click();
+  await until(async () => (await laptop.page.locator('.tl .file').count()) === list.length, 'emails attached', 20000);
+  await synced(laptop.page);
+  await view(phone.page, 'all');
+  await until(() => rowOf(phone.page, 'Email preview check').locator('.row-meta .tag', { hasText: String(list.length) }).count(), 'reaches the phone');
+  await openTask(phone.page, 'Email preview check');
+  await phone.page.locator('.file', { hasText: 'RE Test method.eml' }).click();
+  await until(() => phone.page.locator('.mail-subject').count(), 'email shown', 15000);
+  const txt = await phone.page.locator('.mail').innerText();
+  for (const part of ['RE: Test method – تقرير', 'أحمد <sender@example.com>', 'First Person <one@example.com>; two@example.com', 'Third, Person <three@example.com>', 'Sat, 19 Dec 2026', 'The test result is attached ✓. See https://example.com/r/123 for details.', 'result.docx']) assert(txt.includes(part), `email text lacks "${part}":\n${txt}`);
+  assert((await phone.page.evaluate(() => window.__mailxss)) === undefined, 'nothing inside the email ran');
+  await shot(phone.page, '17-phone-email');
+  const [dl] = await Promise.all([phone.page.waitForEvent('download'), phone.page.locator('.mail .file', { hasText: 'result.docx' }).click()]);
+  assert(dl.suggestedFilename() === 'result.docx' && sha256(fs.readFileSync(await dl.path())) === sha256(inner), 'attachment inside the email downloads unchanged');
+  await phone.page.goBack();
+  if (haveMsg) {
+    const cases = [['attachmentsOrder.msg', ['Attachments order', 'A.docx', 'D.docx']], ['Hello +CJK.msg', ['Hello +CJK', '你好', 'こんにちは', '안녕하세요']], ['newOutlook Microsoft Outlook test.msg', ['Microsoft Outlook', 'ku@digitaldolphins.jp']]];
+    for (const [file, parts] of cases) {
+      await until(async () => !(await phone.page.locator('.overlay').count()), 'sheet closed');
+      await phone.page.locator('.file', { hasText: file }).click();
+      await until(() => phone.page.locator('.mail-subject').count(), file + ' shown', 15000);
+      const t = await phone.page.locator('.mail').innerText();
+      for (const part of parts) assert(t.includes(part), `${file} lacks "${part}":\n${t}`);
+      assert((await phone.page.locator('.mail-body').innerText()).trim().length > 3, file + ' has body text');
+      if (file === 'attachmentsOrder.msg') {
+        await shot(phone.page, '18-phone-outlook-msg');
+        const [d2] = await Promise.all([phone.page.waitForEvent('download'), phone.page.locator('.mail .file', { hasText: 'B.docx' }).click()]);
+        const bytes = fs.readFileSync(await d2.path());
+        assert(d2.suggestedFilename() === 'B.docx' && bytes.length === 11631 && bytes[0] === 0x50 && bytes[1] === 0x4b, 'Word file inside the Outlook email downloads whole');
+      }
+      await phone.page.goBack();
+    }
+  } else console.log('      (MSG_SAMPLES not set: the Outlook .msg part was skipped)');
+  await until(async () => !(await phone.page.locator('.overlay').count()), 'sheet closed');
+  await phone.page.goBack();
+});
+
+await step('after one visit the app opens with no connection at all', async () => {
+  const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+  const page = await ctx.newPage();
+  await page.goto(mock.siteUrl);
+  await page.evaluate(() => navigator.serviceWorker.ready);
+  await until(() => page.evaluate(async () => { const c = await caches.open('my-tasks-v1'); return (await c.keys()).length >= 15; }), 'app files saved for offline use');
+  await page.locator('.setup .btn', { hasText: 'Not now' }).click();
+  await until(async () => !(await page.locator('.overlay').count()), 'sheet closed');
+  await add(page, 'Written before going offline');
+  await sleep(400);
+  await ctx.setOffline(true);
+  await page.reload();
+  await until(() => rowOf(page, 'Written before going offline').count(), 'page and task load offline');
+  await add(page, 'Written while offline');
+  await page.locator('#menu-btn').click();
+  await until(() => page.locator('.menu-row', { hasText: 'Accounts' }).count(), 'menu works offline');
+  await ctx.close();
+});
+
+await step('two tabs in one browser, offline: a change in one is not lost by the other', async () => {
+  const ctx = laptop.ctx;
+  const tabB = await ctx.newPage();
+  await tabB.goto(mock.siteUrl);
+  await view(tabB, 'all');
+  await synced(tabB);
+  await ctx.setOffline(true);
+  await view(laptop.page, 'all');
+  await add(laptop.page, 'Typed in tab A while offline');
+  await until(() => rowOf(tabB, 'Typed in tab A while offline').count(), 'tab B shows it at once');
+  await sleep(400);
+  await tabB.reload();                         // tab B writes its copy as it reloads
+  await view(tabB, 'all');
+  await until(() => rowOf(tabB, 'Typed in tab A while offline').count(), 'still there after tab B reloads');
+  await ctx.setOffline(false);
+  await tabB.evaluate(() => window.dispatchEvent(new Event('online')));
+  await until(() => remoteTask('Typed in tab A while offline'), 'tab B sends tab A\'s change', 15000);
+  await tabB.close();
+  await synced(laptop.page);
+});
+
+await step('an empty Today offers the way to All', async () => {
+  const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, bypassCSP: true });
+  const page = await ctx.newPage();
+  await page.goto(mock.siteUrl);
+  await page.locator('.setup .btn', { hasText: 'Not now' }).click();
+  await until(async () => !(await page.locator('.overlay').count()), 'sheet closed');
+  await view(page, 'all');
+  await add(page, 'No date yet');
+  await view(page, 'today');
+  await page.locator('.empty .btn', { hasText: 'Show all 1 open task' }).click();
+  await until(() => rowOf(page, 'No date yet').count(), 'All opens');
+  await ctx.close();
+});
+
+await step('screens for review', async () => {
+  await view(laptop.page, 'today');
+  await laptop.page.click('#menu-btn');
+  await shot(laptop.page, '14-laptop-menu');
+  await laptop.page.locator('.sheet-h .icon-btn').click();
+  await until(async () => !(await laptop.page.locator('.overlay').count()), 'menu closed');
+  await view(phone.page, 'today');
+  await shot(phone.page, '15-phone-today');
+  await view(phone.page, 'all');
+  await shot(phone.page, '16-phone-all');
+});
+
+console.log(`\n${passed} passed, ${failed} failed`);
+if (problems.length) { console.log('Page problems:\n  ' + [...new Set(problems)].join('\n  ')); }
+const calls = mock.state.log;
+console.log(`API calls: ${calls.length} (304s: ${calls.filter((c) => c.status === 304).length}, PUTs: ${calls.filter((c) => c.method === 'PUT').length}, commits: ${mock.state.commits})`);
+console.log('Screens saved in ' + SHOTS);
+await browser.close(); mock.close();
+process.exit(failed || problems.length ? 1 : 0);

@@ -1,0 +1,231 @@
+// dom.js: small building blocks for the screen: make elements, icons,
+// pop-up sheets, menus and short messages. All text goes in as text, never
+// as HTML, so nothing typed into a task can run as code.
+
+/* ---------- elements ---------- */
+
+const PROPS = new Set(['value', 'checked', 'disabled', 'selected', 'hidden']);
+
+export function h(tag, attrs, ...kids) {
+  const el = document.createElement(tag);
+  if (attrs) {
+    for (const [k, v] of Object.entries(attrs)) {
+      if (v === null || v === undefined || v === false) continue;
+      if (k === 'class') el.className = v;
+      else if (k === 'dataset') Object.assign(el.dataset, v);
+      else if (k === 'style') Object.assign(el.style, v);
+      else if (k.startsWith('on') && typeof v === 'function') el.addEventListener(k.slice(2), v);
+      else if (PROPS.has(k)) el[k] = v;
+      else if (v === true) el.setAttribute(k, '');
+      else el.setAttribute(k, String(v));
+    }
+  }
+  add(el, kids);
+  return el;
+}
+function add(el, kids) {
+  for (const kid of kids) {
+    if (kid === null || kid === undefined || kid === false) continue;
+    if (Array.isArray(kid)) add(el, kid);
+    else el.append(kid.nodeType ? kid : document.createTextNode(String(kid)));
+  }
+}
+
+/* ---------- icons (drawn here, 24 by 24, line style) ---------- */
+
+const NS = 'http://www.w3.org/2000/svg';
+const ICONS = {
+  search: ['M11 4a7 7 0 1 0 0 14a7 7 0 0 0 0-14z', 'M16.2 16.2L21 21'],
+  menu: ['M4 6.5h16', 'M4 12h16', 'M4 17.5h16'],
+  back: ['M19 12H5', 'M11 6l-6 6 6 6'],
+  close: ['M6 6l12 12', 'M18 6L6 18'],
+  clip: ['M20 11.5l-8.3 8.3a5 5 0 0 1-7.1-7.1l8.7-8.7a3.3 3.3 0 0 1 4.7 4.7l-8.6 8.6a1.7 1.7 0 0 1-2.4-2.4l7.9-7.9'],
+  note: ['M4 5h16v11H10l-5 4v-4H4z'],
+  flag: ['M5 21V4', 'M5 4.5h12l-2.5 4 2.5 4H5'],
+  repeat: ['M17 3l4 4-4 4', 'M3 11v-1a3 3 0 0 1 3-3h15', 'M7 21l-4-4 4-4', 'M21 13v1a3 3 0 0 1-3 3H3'],
+  clock: ['M12 3a9 9 0 1 0 0 18a9 9 0 0 0 0-18z', 'M12 7.5V12l3 2'],
+  check: ['M5 12.5l4.5 4.5L19 7.5'],
+  plus: ['M12 5v14', 'M5 12h14'],
+  trash: ['M4 7h16', 'M9 7V4h6v3', 'M6.5 7l1 13h9l1-13'],
+  copy: ['M9 9h11v11H9z', 'M5 15V5a1 1 0 0 1 1-1h9'],
+  download: ['M12 4v11', 'M7 11l5 5 5-5', 'M5 20h14'],
+  share: ['M12 15V4', 'M8 8l4-4 4 4', 'M5 12v7a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-7'],
+  file: ['M7 3h7l5 5v13H7z', 'M14 3v5h5'],
+  image: ['M3 5h18v14H3z', 'M8.5 8.5a1.5 1.5 0 1 0 0 3a1.5 1.5 0 0 0 0-3z', 'M21 16l-5-5-9 8'],
+  mail: ['M3 5h18v14H3z', 'M3 7l9 6 9-6'],
+  more: ['M5 12h.01', 'M12 12h.01', 'M19 12h.01'],
+  right: ['M9 6l6 6-6 6'],
+  up: ['M6 15l6-6 6 6'],
+  alert: ['M12 4l9 16H3z', 'M12 10v4', 'M12 17v.5'],
+  edit: ['M4 20h4l10-10-4-4L4 16z', 'M13.5 6.5l4 4'],
+  open: ['M14 4h6v6', 'M20 4l-9 9', 'M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5'],
+  phone: ['M8 3h8a1 1 0 0 1 1 1v16a1 1 0 0 1-1 1H8a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1z', 'M11 18h2'],
+  list: ['M8 6h12', 'M8 12h12', 'M8 18h12', 'M4 6h.01', 'M4 12h.01', 'M4 18h.01'],
+  sync: ['M20 5v5h-5', 'M4 19v-5h5', 'M19.5 10A8 8 0 0 0 5.6 7.6L4 9', 'M4.5 14a8 8 0 0 0 13.9 2.4L20 15'],
+};
+
+export function icon(name, size = 20) {
+  const svg = document.createElementNS(NS, 'svg');
+  const set = { viewBox: '0 0 24 24', width: size, height: size, fill: 'none', stroke: 'currentColor', 'stroke-width': name === 'more' ? 2.6 : 1.8, 'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'aria-hidden': 'true', class: 'ic' };
+  for (const [k, v] of Object.entries(set)) svg.setAttribute(k, v);
+  for (const d of ICONS[name] || []) { const p = document.createElementNS(NS, 'path'); p.setAttribute('d', d); svg.append(p); }
+  return svg;
+}
+
+// The round mark at the start of every task. Its shape says the status, so it
+// still reads without colour: empty, half, paused, ticked.
+export function ring(status, size = 22) {
+  const svg = document.createElementNS(NS, 'svg');
+  const set = { viewBox: '0 0 24 24', width: size, height: size, 'aria-hidden': 'true', class: `ring ring-${status}` };
+  for (const [k, v] of Object.entries(set)) svg.setAttribute(k, v);
+  const el = (tag, attrs) => { const e = document.createElementNS(NS, tag); for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v); svg.append(e); };
+  if (status === 'done') {
+    el('circle', { cx: 12, cy: 12, r: 10, class: 'ring-fill' });
+    el('path', { d: 'M7.5 12.5l3 3 6-6.5', class: 'ring-mark' });
+  } else if (status === 'waiting') {
+    el('circle', { cx: 12, cy: 12, r: 10, class: 'ring-fill' });
+    el('path', { d: 'M9.5 8.5v7M14.5 8.5v7', class: 'ring-mark' });
+  } else if (status === 'doing') {
+    el('circle', { cx: 12, cy: 12, r: 9, class: 'ring-line' });
+    el('path', { d: 'M12 3a9 9 0 0 0 0 18z', class: 'ring-half' });
+  } else {
+    el('circle', { cx: 12, cy: 12, r: 9, class: 'ring-line' });
+  }
+  return svg;
+}
+
+/* ---------- layers: sheets and the task page close with the Back button ---------- */
+
+const layers = [];
+export function openLayer(close) {
+  layers.push(close);
+  try { history.pushState({ layer: layers.length }, ''); } catch (e) { /* ignore */ }
+}
+// Ask the top layer to close. The browser's Back does the same thing.
+export function closeLayer() {
+  if (!layers.length) return;
+  try { history.back(); } catch (e) { const fn = layers.pop(); if (fn) fn(); }
+}
+export const layerCount = () => layers.length;
+window.addEventListener('popstate', () => { const fn = layers.pop(); if (fn) fn(); });
+
+/* ---------- sheet (a panel over the page) ---------- */
+
+export function openSheet({ title, body, wide = false, onClose }) {
+  const prev = document.activeElement;
+  const closeBtn = h('button', { class: 'icon-btn', type: 'button', 'aria-label': 'Close', onclick: () => closeLayer() }, icon('close', 22));
+  const sheet = h('div', { class: `sheet${wide ? ' is-wide' : ''}`, role: 'dialog', 'aria-modal': 'true', 'aria-label': title },
+    h('div', { class: 'sheet-h' }, h('h2', {}, title), closeBtn),
+    h('div', { class: 'sheet-b' }, body));
+  const overlay = h('div', { class: 'overlay', onmousedown: (e) => { if (e.target === overlay) closeLayer(); } }, sheet);
+  document.getElementById('sheet-root').append(overlay);
+  const onKey = (e) => { if (e.key === 'Escape' && overlay === document.getElementById('sheet-root').lastElementChild) { e.stopPropagation(); closeLayer(); } };
+  document.addEventListener('keydown', onKey, true);
+  openLayer(() => {
+    document.removeEventListener('keydown', onKey, true);
+    overlay.remove();
+    if (onClose) onClose();
+    if (prev && prev.focus && document.contains(prev)) prev.focus({ preventScroll: true });
+  });
+  // On a computer, start in the first field. On a phone that would pop the keyboard
+  // over the sheet before you have read it, so focus stays on the sheet itself.
+  const coarse = window.matchMedia('(pointer: coarse)').matches;
+  const first = coarse ? null : sheet.querySelector('.sheet-b input, .sheet-b button, .sheet-b select, .sheet-b textarea, .sheet-b a');
+  sheet.tabIndex = -1;
+  (first || sheet).focus({ preventScroll: true });
+  return { sheet, close: closeLayer };
+}
+
+// A yes/no question. Resolves true only when the main button is pressed.
+export function ask({ title, text, ok = 'OK', danger = false, cancel = 'Cancel' }) {
+  return new Promise((resolve) => {
+    let answer = false;
+    const okBtn = h('button', { class: `btn ${danger ? 'btn-danger' : 'btn-main'}`, type: 'button', onclick: () => { answer = true; closeLayer(); } }, ok);
+    const body = h('div', {},
+      h('p', { class: 'ask-text' }, text),
+      h('div', { class: 'btn-row' }, h('button', { class: 'btn', type: 'button', onclick: () => closeLayer() }, cancel), okBtn));
+    openSheet({ title, body, onClose: () => resolve(answer) });
+    okBtn.focus();
+  });
+}
+
+/* ---------- a small menu that drops from a button ---------- */
+
+let menuEl = null;
+export function closeMenu() { if (menuEl) { menuEl.remove(); menuEl = null; document.removeEventListener('mousedown', outside, true); document.removeEventListener('keydown', menuKey, true); } }
+function outside(e) { if (menuEl && !menuEl.contains(e.target)) closeMenu(); }
+function menuKey(e) { if (e.key === 'Escape') { e.stopPropagation(); closeMenu(); } }
+export function popMenu(anchor, items) {
+  closeMenu();
+  menuEl = h('div', { class: 'menu', role: 'menu' }, items.filter(Boolean).map((it) =>
+    h('button', { class: `menu-item${it.danger ? ' is-danger' : ''}`, type: 'button', role: 'menuitem', onclick: () => { closeMenu(); it.run(); } }, it.icon ? icon(it.icon, 18) : null, it.label)));
+  document.body.append(menuEl);
+  const r = anchor.getBoundingClientRect();
+  const w = menuEl.offsetWidth, hgt = menuEl.offsetHeight;
+  let left = Math.min(r.right - w, window.innerWidth - w - 8);
+  left = Math.max(8, left);
+  let top = r.bottom + 4;
+  if (top + hgt > window.innerHeight - 8) top = Math.max(8, r.top - hgt - 4);
+  menuEl.style.left = `${left}px`;
+  menuEl.style.top = `${top}px`;
+  setTimeout(() => { document.addEventListener('mousedown', outside, true); document.addEventListener('keydown', menuKey, true); }, 0);
+  const first = menuEl.querySelector('button');
+  if (first) first.focus();
+}
+
+/* ---------- short message at the bottom ---------- */
+
+let toastTimer = 0;
+export function toast(text, { action, onAction, ms = 4500, tone = '' } = {}) {
+  const root = document.getElementById('toast-root');
+  root.replaceChildren();
+  clearTimeout(toastTimer);
+  const el = h('div', { class: `toast${tone ? ' is-' + tone : ''}`, role: 'status' }, h('span', {}, text),
+    action ? h('button', { type: 'button', onclick: () => { root.replaceChildren(); onAction(); } }, action) : null);
+  root.append(el);
+  toastTimer = setTimeout(() => { if (el.parentNode) el.remove(); }, ms);
+}
+
+/* ---------- copy and save ---------- */
+
+export async function copyText(text) {
+  try { await navigator.clipboard.writeText(text); return true; }
+  catch (e) {
+    const ta = h('textarea', { style: { position: 'fixed', opacity: '0', top: '0' } });
+    ta.value = text; document.body.append(ta); ta.select();
+    let ok = false;
+    try { ok = document.execCommand('copy'); } catch (e2) { ok = false; }
+    ta.remove();
+    return ok;
+  }
+}
+
+export function saveBlob(blob, name) {
+  const url = URL.createObjectURL(blob);
+  const a = h('a', { href: url, download: name, style: { display: 'none' } });
+  document.body.append(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 60000);
+}
+
+// Turn plain text into text with clickable web links.
+export function linkify(text) {
+  const out = [];
+  const re = /https:\/\/[^\s<>"')\]]+/g;
+  let last = 0, m;
+  while ((m = re.exec(text))) {
+    if (m.index > last) out.push(text.slice(last, m.index));
+    const url = m[0].replace(/[.,;:!?]+$/, '');
+    out.push(h('a', { href: url, target: '_blank', rel: 'noopener noreferrer' }, url));
+    last = m.index + url.length;
+    re.lastIndex = last;
+  }
+  if (last < text.length) out.push(text.slice(last));
+  return out;
+}
+
+export function debounce(fn, ms) {
+  let t = 0;
+  const run = (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); };
+  run.flush = (...a) => { clearTimeout(t); fn(...a); };
+  return run;
+}
