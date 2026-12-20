@@ -12,6 +12,7 @@ import * as fix from './correct.js';
 import * as remind from './reminders.js';
 import * as Q from './smart.js';
 import { openPalette } from './cmdk.js';
+import { dateBox, personBox, accountBox, dueTag } from './fields.js';
 
 const $ = (id) => document.getElementById(id);
 const UI_KEY = 'mytasks.ui';
@@ -725,8 +726,8 @@ function openNewTask(pre = {}) {
   } },
     field('Task', title, 'nt-title', correctBtn(() => title, { kind: 'link' })), chips,
     h('p', { class: 'nt-tip' }, smartHintText()),
-    h('div', { class: 'fields' }, field('Account', account, 'nt-account'), field('Assigned to', who, 'nt-who')),
-    field('Due', due, 'nt-due'), quickRow,
+    h('div', { class: 'fields' }, field('Account', accountBox(account, (aid) => (accountById(aid) || {}).color), 'nt-account'), field('Assigned to', personBox(who, { meWhenEmpty: true }), 'nt-who')),
+    field('Due', dateBox(due, { empty: 'No due date', tagOf: dueTag }), 'nt-due'), quickRow,
     h('div', { class: 'field field-prio' }, h('span', { class: 'lbl' }, 'Priority'), pseg.seg),
     msg,
     h('div', { class: 'btn-row' }, h('button', { type: 'button', class: 'btn', onclick: () => closeLayer() }, 'Cancel'), h('button', { type: 'submit', class: 'btn btn-red' }, 'Add task')));
@@ -1050,6 +1051,10 @@ function buildDetail(t) {
     h('span', { class: 'detail-top-t' }),
     h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Task options', onclick: (e) => taskMenu(e.currentTarget) }, icon('more', 22)));
   const meta = h('p', { class: 'd-meta' });
+  // The boxes read like the rest of the app: dates in words, faces, account colours.
+  const colorOf = (aid) => (accountById(aid) || {}).color;
+  const dueBox = dateBox(due, { empty: 'No due date', tagOf: (v) => { const cur = S.data.tasks[id]; return cur && cur.status !== 'done' ? dueTag(v) : null; } });
+  const startBox = dateBox(start, { empty: 'No start date' });
   const prop = (ic, label, control, forId, extra, cls = '') => h('div', { class: `prop${cls}` },
     h(forId ? 'label' : 'span', { class: 'prop-l', for: forId || null }, icon(ic, 16), h('span', {}, label)),
     h('div', { class: 'prop-v' }, control, extra || null));
@@ -1057,12 +1062,12 @@ function buildDetail(t) {
     h('div', { class: 'd-title-row' }, title, fixTitle), meta, seg,
     h('div', { class: 'props' },
       prop('flag', 'Priority', pseg.seg, null, null, ' is-stack'),
-      prop('list', 'Account', account, 'f-account'),
-      prop('user', 'Assigned to', assignee, 'f-assignee'),
-      prop('play', 'Start', start, 'f-start', startNote),
-      prop('calendar', 'Due', due, 'f-due', quickRow),
+      prop('list', 'Account', accountBox(account, colorOf), 'f-account'),
+      prop('user', 'Assigned to', personBox(assignee, { meWhenEmpty: true }), 'f-assignee'),
+      prop('play', 'Start', startBox, 'f-start', startNote),
+      prop('calendar', 'Due', dueBox, 'f-due', quickRow),
       prop('repeat', 'Repeat', repeat, 'f-repeat'),
-      prop('clock', 'Waiting on', who, 'f-who')),
+      prop('clock', 'Waiting on', personBox(who), 'f-who')),
     h('section', { class: 'prog' }, h('div', { class: 'sec-t' }, h('h2', {}, 'Progress'), progText), h('div', { class: 'prog-bar' }, progBar), range, progNote),
     h('section', { class: 'subsec' }, h('div', { class: 'sec-t' }, h('h2', {}, 'Subtasks'), subsCount, fixSubs), subsEl, subForm),
     h('div', { class: 'field field-notes' }, h('div', { class: 'field-top' }, h('label', { for: 'f-notes' }, 'Notes'), fixNotes), notes),
@@ -1076,7 +1081,7 @@ function buildDetail(t) {
   col.ondragleave = () => col.classList.remove('is-drop');
   col.ondrop = (e) => { col.classList.remove('is-drop'); if (e.dataTransfer && e.dataTransfer.files.length) { e.preventDefault(); addPending(e.dataTransfer.files); } };
 
-  D = { id, readOnly: false, crumb: top.querySelector('.detail-top-t'), meta, title, seg, account, due, start, startNote, who, repeat, pseg, assignee, progBar, progText, progNote, range, subsEl, subsCount, saveAssignee, quickRow, notes, comp, pendEl, postBtn, attachBtn, timeline, count, pending: [], posting: false, editing: null, saveTitle, saveNotes, saveWho };
+  D = { id, readOnly: false, crumb: top.querySelector('.detail-top-t'), meta, title, seg, account, due, dueBox, start, startNote, who, repeat, pseg, assignee, progBar, progText, progNote, range, subsEl, subsCount, saveAssignee, quickRow, notes, comp, pendEl, postBtn, attachBtn, timeline, count, pending: [], posting: false, editing: null, saveTitle, saveNotes, saveWho };
   comp.value = drafts.get(id) || '';
   refreshDetail(true);
   body.scrollTop = 0;
@@ -1102,6 +1107,7 @@ function refreshDetail(first) {
   put(D.assignee, t.assignee || '');
   put(D.due, t.due || '');
   put(D.start, t.start || '');
+  D.dueBox.refresh();            // a finished task's date is no longer late
   D.startNote.hidden = !(t.start && t.due && t.start > t.due);
   put(D.repeat, t.repeat || '');
   if (D.account !== act) {
@@ -1415,7 +1421,7 @@ function openMenu() {
     store.connected() ? item('phone', 'Connect another device', 'Show a code or link for your phone or laptop', openDeviceSheet) : null,
     item('sync', store.connected() ? 'Sync and connection' : 'Connect GitHub', store.connected() ? S.cfg.repo : 'Sync between devices and attach files', store.connected() ? openSyncSheet : () => openSetup()),
     item('note', 'How it works', 'A one-minute guide', openHelp),
-    h('p', { class: 'menu-ver' }, 'My Tasks 4.5', h('br'), 'Created by ', h('b', {}, 'Ahmed Alwan')));
+    h('p', { class: 'menu-ver' }, 'My Tasks 4.6', h('br'), 'Created by ', h('b', {}, 'Ahmed Alwan')));
   openSheet({ title: 'Menu', body });
 }
 
@@ -1725,7 +1731,7 @@ function openHelp() {
       li('Sync.', 'Changes save to your private GitHub repo and show on your other devices within about 15 seconds. Without a connection they wait on the device and go up later.'),
       li('Older tasks.', 'Tasks finished more than 30 days ago move to List, Done, Show older finished tasks.'),
       li('Home Screen.', 'On the phone, use the browser menu to add this page to the Home Screen. It then opens like an app.')),
-    h('p', { class: 'help-by' }, 'My Tasks 4.5, created by ', h('b', {}, 'Ahmed Alwan'), '.')) });
+    h('p', { class: 'help-by' }, 'My Tasks 4.6, created by ', h('b', {}, 'Ahmed Alwan'), '.')) });
 }
 
 /* ---------- the app's mark ---------- */
@@ -1806,7 +1812,7 @@ function start() {
   if ('serviceWorker' in navigator && window.isSecureContext) {
     // The service worker asks which version this page runs, so it can reload pages left on an older one.
     navigator.serviceWorker.addEventListener('message', (e) => {
-      if (e.data && e.data.type === 'version?' && e.ports && e.ports[0]) e.ports[0].postMessage({ v: 9 });
+      if (e.data && e.data.type === 'version?' && e.ports && e.ports[0]) e.ports[0].postMessage({ v: 10 });
       // A tap on a reminder while the app is open: show what is due.
       if (e.data && e.data.type === 'show' && e.data.view === 'today') showDue();
     });

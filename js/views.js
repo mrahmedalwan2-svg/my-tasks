@@ -5,7 +5,7 @@
 import * as M from './model.js';
 import { h, icon, ring, popMenu } from './dom.js';
 import { donut, clipboardArt, progressRing } from './charts.js';
-import { avatar, prioChip, dueBadge, progressBit, faceColor } from './parts.js';
+import { avatar, prioChip, dueBadge, progressBit, faceColor, OWNER } from './parts.js';
 
 // The colours of the four statuses, the same on every screen.
 export const STATUS_COLOR = { todo: '#A8AFB5', doing: '#335A89', waiting: '#F7B500', done: '#119E49' };
@@ -44,7 +44,7 @@ export function renderHome(root, ctx) {
   const dayRing = h('div', { class: 'day-ring', role: 'img', 'aria-label': `${dayLabel[0]} ${dayLabel[1]}` },
     progressRing(doneToday, planned), h('span', { class: 'day-ring-t' }, h('b', {}, dayLabel[0]), h('small', {}, dayLabel[1])));
   const hero = h('div', { class: 'hero' },
-    h('div', { class: 'hero-t' }, h('h2', {}, hour < 12 ? 'Good morning' : hour < 17 ? 'Good afternoon' : 'Good evening'), h('p', {}, said)),
+    h('div', { class: 'hero-t' }, h('h2', {}, `${hour < 12 ? 'Good morning' : hour < 17 ? 'Good afternoon' : 'Good evening'}, ${OWNER.split(' ')[0]}`), h('p', {}, said)),
     h('div', { class: 'hero-side' }, dayRing,
       h('span', { class: `health is-${health}`, title: 'Based on how many tasks are late' }, h('i', {}), M.HEALTH_LABEL[health]),
       h('span', { class: 'hero-open' }, h('b', {}, String(o.open)), ` open ${o.open === 1 ? 'task' : 'tasks'}`)));
@@ -72,7 +72,9 @@ export function renderHome(root, ctx) {
     return h('button', { type: 'button', class: 'acc-card', style: { '--acc': a.color }, 'aria-label': `${a.name}: ${r.open} open, ${r.late} late, ${pct}% done`, onclick: () => ctx.filterAccount(a.id || '__none') },
       h('span', { class: 'acc-top' }, h('i', { class: 'acc-sw' }), h('b', { dir: 'auto' }, a.name)),
       h('span', { class: 'acc-pct' }, h('b', {}, `${pct}%`), h('small', {}, 'done')),
-      h('span', { class: 'acc-bar' }, h('i', { style: { width: `${pct}%` } })),
+      // Done from the left, then what is in progress and waiting; the grey rest is still to do.
+      h('span', { class: 'acc-bar', title: `${r.done} done, ${r.doing} in progress, ${r.waiting} waiting, ${r.todo} to do` },
+        ...[['done', r.done], ['doing', r.doing], ['waiting', r.waiting]].map(([k, n]) => (n ? h('i', { class: `is-${k}`, style: { width: `${all ? (n / all) * 100 : 0}%` } }) : null))),
       h('span', { class: 'acc-nums' }, h('span', {}, h('b', {}, String(r.open)), ' open'), r.late ? h('span', { class: 'is-late' }, h('b', {}, String(r.late)), ' late') : null, h('span', {}, h('b', {}, String(r.done)), ' done')),
       h('span', { class: `acc-health is-${hl}` }, h('i', {}), M.HEALTH_LABEL[hl]));
   };

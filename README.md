@@ -19,7 +19,7 @@ The app is only these files. Your tasks are not in this repo. They are saved in 
 - **Calendar.** Month or week. Pick a day to see what is due and to add a task for it. On a computer, drag a task to another day to change its date.
 - **Timeline.** A Gantt chart: a bar from each task's start date to its due date, with weekends shaded and today marked in red. A task with only one date is a diamond. Zoom to days, weeks, months or Fit (everything on one screen). Group by account, person or status, each group with a thin bar for its whole span; fold a group, or add a task to it with its +. Finished shows completed tasks as green bars. On a computer, drag a bar to move it, or drag an end to change the start or the due date. On a phone, each name sits above its bar, and a bar slides after a press and hold. Tasks with no dates are listed under No dates yet: a click or tap on a day gives the due date, and on a computer a drag across days gives a start and a due date.
 - **List.** Today, All, Waiting and Done, with a one-line box for a quick task. In All, group the tasks by account, status, priority or due date. A tap on a group heading folds it away. Search looks in titles, people, subtasks, notes, updates and file names.
-- **Task page.** The details as one list of fields: priority, account, the person it is assigned to, due date, repeat and who you are waiting on. Then progress, subtasks, notes, and the history of updates and status changes on one thread. Ticking subtasks fills the progress bar. Without subtasks you set the progress by hand.
+- **Task page.** The details as one list of fields: priority, account, the person it is assigned to, start and due dates, repeat and who you are waiting on. Dates read in words ("Fri 18 Dec") with how far off they are ("2 days late", "In 3 days"), people show with their faces and accounts with their colours; a press anywhere on a date opens the device's own date picker. Then progress, subtasks, notes, and the history of updates and status changes on one thread. Ticking subtasks fills the progress bar. Without subtasks you set the progress by hand.
 - Write updates. Each one is stamped with the time. Attach files up to 25 MB each.
 - A repeating task adds its next copy when you finish it, and asks first if you tick a copy before its date.
 - Attached Outlook `.msg` and `.eml` emails open as readable text, on the phone too. They are read in the background with a time limit, so a damaged file cannot freeze the page.
@@ -88,6 +88,7 @@ The data file carries a version number. An app that is older than the data does 
 | `js/mail.js`, `js/mail-worker.js`, `js/mail-read.js` | Email preview. The file is read in a background worker. Loaded only when used |
 | `js/correct.js` | Text correction: asking the online checker, which words to leave alone, choosing the likeliest word, and the list of changes |
 | `js/spell.js` | The spelling checker on the device: the word list, the keyboard slips, and the likeliest words |
+| `js/fields.js` | The date, person and account boxes on the task page and in the New task sheet |
 | `js/smart.js` | Smart add: reads a date, an account, a priority and a person from a task name |
 | `js/cmdk.js` | The command menu (Ctrl+K): draws the list and steers it with the keyboard |
 | `js/theme.js` | Picks the light or the dark look before the page is drawn |

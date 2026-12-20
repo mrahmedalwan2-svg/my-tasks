@@ -1371,7 +1371,7 @@ await step('after one visit the app opens with no connection at all', async () =
   const page = await ctx.newPage();
   await page.goto(mock.siteUrl);
   await page.evaluate(() => navigator.serviceWorker.ready);
-  await until(() => page.evaluate(async () => { const c = await caches.open('my-tasks-v9'); const urls = (await c.keys()).map((r) => r.url); return urls.length >= 24 && ['js/correct.js', 'js/spell.js', 'js/reminders.js', 'icons/badge-96.png'].every((f) => urls.some((u) => u.endsWith(f))); }), 'app files saved for offline use, the new ones included');
+  await until(() => page.evaluate(async () => { const c = await caches.open('my-tasks-v10'); const urls = (await c.keys()).map((r) => r.url); return urls.length >= 25 && ['js/correct.js', 'js/spell.js', 'js/fields.js', 'js/reminders.js', 'icons/badge-96.png'].every((f) => urls.some((u) => u.endsWith(f))); }), 'app files saved for offline use, the new ones included');
   await page.locator('.setup .btn', { hasText: 'Not now' }).click();
   await until(async () => !(await page.locator('.overlay').count()), 'sheet closed');
   await nav(page, 'list');

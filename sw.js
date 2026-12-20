@@ -6,10 +6,10 @@
 // Correct uses it, so spelling can be checked offline after that.
 // A reminder arrives here from the job in your data repo, also while the app is closed.
 
-const CACHE = 'my-tasks-v9';
-const PAGE_VERSION = 9;   // pages answer with their own number: see start() in js/app.js
+const CACHE = 'my-tasks-v10';
+const PAGE_VERSION = 10;   // pages answer with their own number: see start() in js/app.js
 const APP_FILES = ['./', 'index.html', 'css/app.css', 'manifest.webmanifest',
-  'js/app.js', 'js/views.js', 'js/parts.js', 'js/charts.js', 'js/model.js', 'js/store.js', 'js/github.js', 'js/dom.js', 'js/qr.js', 'js/mail.js', 'js/mail-read.js', 'js/mail-worker.js', 'js/correct.js', 'js/spell.js', 'js/smart.js', 'js/theme.js', 'js/cmdk.js', 'js/reminders.js',
+  'js/app.js', 'js/views.js', 'js/parts.js', 'js/charts.js', 'js/model.js', 'js/store.js', 'js/github.js', 'js/dom.js', 'js/qr.js', 'js/mail.js', 'js/mail-read.js', 'js/mail-worker.js', 'js/correct.js', 'js/spell.js', 'js/fields.js', 'js/smart.js', 'js/theme.js', 'js/cmdk.js', 'js/reminders.js',
   'js/vendor/qrcode.js', 'js/vendor/msgreader.js', 'js/vendor/postal-mime.js',
   'icons/favicon.svg', 'icons/icon-192.png', 'icons/apple-touch-icon.png', 'icons/badge-96.png'];
 
