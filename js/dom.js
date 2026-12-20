@@ -74,6 +74,7 @@ const ICONS = {
   grid: ['M4 4h7v7H4z', 'M13 4h7v7h-7z', 'M4 13h7v7H4z', 'M13 13h7v7h-7z'],
   logo: ['M7.5 12.5l3 3 6-6.5'],
   spell: ['M3.5 16.5l4.2-11 4.2 11', 'M5.1 12.5h5.2', 'M13.6 15.4l2.6 2.6 4.6-6'],
+  keep: ['M7 4h10v16l-5-4-5 4z'],
 };
 
 export function icon(name, size = 20) {
@@ -132,7 +133,8 @@ export function openSheet({ title, body, wide = false, onClose }) {
     h('div', { class: 'sheet-b' }, body));
   const overlay = h('div', { class: 'overlay', onmousedown: (e) => { if (e.target === overlay) closeLayer(); } }, sheet);
   document.getElementById('sheet-root').append(overlay);
-  const onKey = (e) => { if (e.key === 'Escape' && overlay === document.getElementById('sheet-root').lastElementChild) { e.stopPropagation(); closeLayer(); } };
+  // Escape closes the top sheet, unless a small menu is open over it: then only the menu closes.
+  const onKey = (e) => { if (e.key === 'Escape' && !menuEl && overlay === document.getElementById('sheet-root').lastElementChild) { e.stopPropagation(); closeLayer(); } };
   document.addEventListener('keydown', onKey, true);
   openLayer(() => {
     document.removeEventListener('keydown', onKey, true);
@@ -170,8 +172,11 @@ function outside(e) { if (menuEl && !menuEl.contains(e.target)) closeMenu(); }
 function menuKey(e) { if (e.key === 'Escape') { e.stopPropagation(); closeMenu(); } }
 export function popMenu(anchor, items) {
   closeMenu();
-  menuEl = h('div', { class: 'menu', role: 'menu' }, items.filter(Boolean).map((it) =>
-    h('button', { class: `menu-item${it.danger ? ' is-danger' : ''}`, type: 'button', role: 'menuitem', onclick: () => { closeMenu(); it.run(); } }, it.icon ? icon(it.icon, 18) : null, it.label)));
+  const list = items.filter(Boolean);
+  const anyIcon = list.some((it) => it.icon);      // labels line up when only some items have an icon
+  menuEl = h('div', { class: 'menu', role: 'menu' }, list.map((it) =>
+    h('button', { class: `menu-item${it.danger ? ' is-danger' : ''}`, type: 'button', role: 'menuitem', onclick: () => { closeMenu(); it.run(); } },
+      it.icon ? icon(it.icon, 18) : anyIcon ? h('span', { class: 'ic-gap', 'aria-hidden': 'true' }) : null, it.label)));
   document.body.append(menuEl);
   const r = anchor.getBoundingClientRect();
   const w = menuEl.offsetWidth, hgt = menuEl.offsetHeight;

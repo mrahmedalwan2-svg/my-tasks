@@ -9,7 +9,7 @@ import http from 'node:http';
 const TYPOS = {
   teh: ['the', 'ten'], reprot: ['report', 'repot'], clinet: ['client', 'cline'], recieved: ['received'], wating: ['waiting', 'eating'],
   tommorow: ['tomorrow'], befor: ['before', 'beford'], sampels: ['samples'], pumpp: ['pump'],
-  sara: ['Sarah', 'Sera'], harbor: ['harbour'],
+  sara: ['Sarah', 'Sera'], harbor: ['harbour'], qatrana: ['Qatar', 'Katana'],
 };
 
 export function findMistakes(text) {

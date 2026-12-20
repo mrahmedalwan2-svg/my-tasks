@@ -36,35 +36,35 @@
 3. **[2026-12-20] Page fetches are stored per address for about 15 minutes**
    Do instead: to check a fresh deploy, fetch an address that was not fetched in the last 15 minutes.
 4. **[2026-12-20] Long patch scripts fail silently when a search text matches twice or not at all**
-   Do instead: assert the match count is exactly 1 before every replace, and run `node --check` on each changed file.
+   Do instead: assert the match count is exactly 1 before every replace, then load each changed module with `node -e "import('/abs/path/js/x.js')"`. `node --check` misses module errors such as a `const` declared twice.
 5. **[2026-12-20] The shell cannot reach github.io or api.languagetool.org**
-   Do instead: check the live site with WebFetch on a file address not fetched in the last 15 minutes; test the checker against `tests/mock-checkers.mjs`.
+   Do instead: check the live site with WebFetch on a file address not fetched in the last 15 minutes; test the checker against `tests/mock-checkers.mjs`. For a real LanguageTool answer to use as a test fixture, WebFetch `https://api.languagetool.org/v2/check?language=en-US&text=...` with made-up text only, and ask for offsets, rule ids and replacements.
 6. **[2026-12-20] Workflow files can be pushed, and Actions runs can be read**
    Do instead: push `.github/workflows/*` with git; read `/repos/<owner>/<repo>/actions/runs` and `/jobs` with curl (read-only).
 7. **[2026-12-20] Touch swipes: setPointerCapture cancels itself, and test fingers must stay on screen**
    Do instead: rely on the implicit touch capture (no `setPointerCapture`, no `lostpointercapture` handler); in tests send `Input.dispatchTouchEvent` from a point that keeps the whole move inside the viewport, after `scrollIntoView({ block: 'center' })`.
 
 ## Domain Behavior Guardrails
-1. **[2026-12-20] Removing lines from the data file does not delete tasks: devices put them back**
+1. **[2026-12-20] Correct = LanguageTool + the word list on the device (`js/spell.js`), never AI**
+   Do instead: tune the typo model with `/home/claude/work/spell/eval.mjs` (tuning set) and report `holdout.mjs` (untuned set, about 95% first choice); keep LanguageTool's request to text and language only; a word LanguageTool passed is never changed by the device (except digit slips and missing apostrophes); rebuild `js/vendor/words-en.txt` with `/home/claude/work/spell/build_words.py`. Never put an exclusion list naming the owner's employer or clients in public code. Several texts go in one request joined by a blank line (`SEP`); each gets only the findings inside its own range (`splitMatches`).
+2. **[2026-12-20] Removing lines from the data file does not delete tasks: devices put them back**
    Do instead: replace each task with `tombstone(t, 'deleted', now)` from `js/model.js`, serialize with `serialize(purge(data))`, and prove with `mergeData` that a device holding the old copy ends with zero live tasks.
-2. **[2026-12-20] This repo is public: app code only**
+3. **[2026-12-20] This repo is public: app code only**
    Do instead: before every commit, search all files (tests too) for employer, client, product and colleague names and for email addresses. Use made-up sample names.
-3. **[2026-12-20] A damaged attachment can keep a file reader busy without end**
+4. **[2026-12-20] A damaged attachment can keep a file reader busy without end**
    Do instead: run any file parser in a worker that is stopped after a time limit, keep Download available without waiting for the preview, and keep a seeded damaged-file check in the tests.
-4. **[2026-12-20] A repeating task's next copy lands where the finished one was**
+5. **[2026-12-20] A repeating task's next copy lands where the finished one was**
    Do instead: keep the question in `okToFinish()` for a copy ticked before its date, and say the next due date in the message.
-5. **[2026-12-20] Text typed by a person must never run as code**
+6. **[2026-12-20] Text typed by a person must never run as code**
    Do instead: build elements with `h()` and text nodes only. No `innerHTML`. Keep the page policy at `script-src 'self'`.
-6. **[2026-12-20] The look is fixed: red and greys, flat, in a light and a dark version**
+7. **[2026-12-20] The look is fixed: red and greys, flat, in a light and a dark version**
    Do instead: use the tokens in `:root` (dark values in `:root[data-theme="dark"]`); dark fills with light text use `--fill`/`--on-fill`, red text `--red-t`, the page `--page`; text on amber or yellow chips is fixed `#2A2F30`. Check new screens in both looks. No gradients.
-7. **[2026-12-20] On a computer the account filter is in the side rail**
+8. **[2026-12-20] On a computer the account filter is in the side rail**
    Do instead: in tests pick it with `acctFilter(page, name)` (`.chip:visible, .side-acc:visible`); the chip row is hidden from 960 px.
-8. **[2026-12-20] Reminders come from a scheduled job in the data repo, not from the page**
+9. **[2026-12-20] Reminders come from a scheduled job in the data repo, not from the page**
    Do instead: change the time in `.github/workflows/reminders.yml` (cron is UTC; the owner is at UTC+4, so 04:30 UTC is 08:30 for him). Keep `reminders/` in this repo as the neutral copy.
-9. **[2026-12-20] A sync can redraw a screen in the middle of what the user is doing**
+10. **[2026-12-20] A sync can redraw a screen in the middle of what the user is doing**
    Do instead: keep in-flight UI intent outside the redrawn DOM and re-apply it (`boardJump` in `js/views.js`); for a gesture, hold redraws until the finger lifts (`holdDraw`/`releaseDraw` in `js/app.js`) and never measure a row that may be detached (it reads 0 wide).
-10. **[2026-12-20] Several texts go to the checker in one request**
-   Do instead: join them with a blank line (`SEP`) and give each text only the suggestions inside its own range (`splitMatches`).
 
 ## User Directives
 1. **[2026-12-20] The owner wants a real task manager, not a plain list**
@@ -76,7 +76,7 @@
 4. **[2026-12-20] The look must match top project tools (Zoho Projects, Teamwork)**
    Do instead: keep the dark rail, white cards, status pills, coloured avatars and the table list; show "Created by Ahmed Alwan" in the rail, the menu, the help and the setup sheet.
 5. **[2026-12-20] Text correction uses the free checker only, no AI**
-   Do instead: keep `js/correct.js` on LanguageTool alone; do not add a paid or AI option unless asked.
+   Do instead: keep Correct on LanguageTool plus the free word list on the device (`js/spell.js`); do not add a paid or AI option unless asked. The owner wants correction strong: catch badly mangled words, pick the likeliest word, work offline.
 6. **[2026-12-20] The morning reminder goes out at 08:30 the owner's time (UTC+4)**
    Do instead: keep the cron at `30 4 * * *` unless the owner asks for another time.
 7. **[2026-12-20] Bring in the best ideas from the leading task apps, in published stages**

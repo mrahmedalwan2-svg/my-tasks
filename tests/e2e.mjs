@@ -672,6 +672,14 @@ const sheetTitle = (page, text) => until(() => page.locator('.sheet-h h2', { has
 const noSheet = (page) => until(async () => !(await page.locator('.overlay').count()), 'sheet closed');
 const toastSays = (page, text) => until(() => page.locator('.toast', { hasText: text }).count(), `message "${text}"`);
 const checks = () => checkers.state.log.filter((x) => x.path === '/v2/check');
+// A tap on a marked change opens its choices; one is picked by its words.
+async function pickChoice(page, change, label) {
+  await change.click();
+  await until(() => page.locator('.menu .menu-item').count(), 'the choices open');
+  await page.locator('.menu .menu-item', { hasText: label }).first().click();
+  await until(async () => !(await page.locator('.menu').count()), 'the choices close');
+}
+const menuLabels = (page) => page.locator('.menu .menu-item').allTextContents();
 
 await step('Correct: the first use says where the text goes; every change is marked and one can be taken back; names and codes stay', async () => {
   const p = laptop.page;
@@ -697,12 +705,24 @@ await step('Correct: the first use says where the text goes; every change is mar
   const link = p.locator('.fix-by a');
   assert((await link.getAttribute('href')) === 'https://languagetool.org' && !/nofollow/.test(await link.getAttribute('rel') || ''), 'the checker is named with a link');
   await shot(p, '30-laptop-corrected');
-  await p.locator('.fix-ch').nth(1).click();                       // keep my own "teh"
-  assert((await p.locator('.fix-ch').nth(1).textContent()) === 'teh' && (await p.locator('.fix-ch.is-off').count()) === 1, 'a tap takes one change back');
+  await p.locator('.fix-ch').nth(1).click();                       // the choices for "the"
+  await until(() => p.locator('.menu .menu-item').count(), 'the choices open');
+  const offered = await menuLabels(p);
+  assert(offered[0] === 'the' && offered.includes('ten') && offered.includes('Keep "teh"') && offered.includes('Always keep "teh"'), 'the word, the others that fit, and keeping mine: ' + JSON.stringify(offered));
+  assert((await p.locator('.menu .menu-item').first().locator('svg').count()) === 1, 'the word in use is ticked');
+  await shot(p, '30b-laptop-word-choices');
+  await p.keyboard.press('Escape');
+  await pickChoice(p, p.locator('.fix-ch').nth(1), /^Keep "teh"$/);   // keep my own "teh"
+  assert((await p.locator('.fix-ch').nth(1).textContent()) === 'teh' && (await p.locator('.fix-ch.is-off').count()) === 1, 'Keep takes one change back');
   assert((await p.locator('.fix-hint').textContent()).startsWith('4 of 5 changes'), 'the count follows');
-  await p.locator('.fix-ch').nth(1).press('Enter');                // and the keyboard switches it on again
-  assert((await p.locator('.fix-ch.is-on').count()) === 5, 'Enter switches a change as well');
-  await p.locator('.fix-ch').nth(1).click();
+  await p.locator('.fix-ch').nth(1).focus();                         // the keyboard opens the choices too
+  await p.keyboard.press('Enter');
+  await until(() => p.locator('.menu .menu-item').count(), 'Enter opens the choices');
+  await p.keyboard.press('Enter');                                   // the first one: "the"
+  assert((await p.locator('.fix-ch.is-on').count()) === 5 && (await p.locator('.fix-ch').nth(1).textContent()) === 'the', 'Enter picks a word as well');
+  await pickChoice(p, p.locator('.fix-ch').nth(1), /^ten$/);          // another word that fits
+  assert((await p.locator('.fix-box').textContent()) === 'Received ten report from Sara for batch AB-1200x, is it "final"?', 'another word is used');
+  await pickChoice(p, p.locator('.fix-ch').nth(1), /^Keep "teh"$/);
   await p.click('#fix-use');
   await noSheet(p);
   assert((await comp.inputValue()) === 'Received teh report from Sara for batch AB-1200x, is it "final"?', 'the box holds the corrected text, with my own word kept: ' + await comp.inputValue());
@@ -753,18 +773,28 @@ await step('Correct: a title and notes are saved once corrected; an update can b
   await comp.fill('');
 });
 
-await step('Correct: a busy, broken or unreachable checker is explained and the text is left alone', async () => {
+await step('Correct: when the online checker is busy, broken or unreachable, the spelling is checked on this device and the reason is said', async () => {
   const p = laptop.page;
   const comp = p.locator('.composer .comp-text');
-  await comp.fill('teh pumpp is late');
-  for (const [mode, says] of [[{ busy: true }, 'The checker is busy'], [{ busy: false, broke: true }, 'could not read'], [{ broke: false, down: true }, 'could not be reached']]) {
+  await comp.fill('teh pumpp is late, scuffulr');
+  for (const [mode, says] of [[{ busy: true }, 'The online checker is busy.'], [{ busy: false, broke: true }, 'could not read'], [{ broke: false, down: true }, 'could not be reached']]) {
     Object.assign(checkers.state.mode, mode);
     await p.locator('.composer .fix-btn').click();
-    await toastSays(p, says);
-    assert((await comp.inputValue()) === 'teh pumpp is late' && !(await p.locator('.overlay').count()), `text untouched when ${says}`);
+    await sheetTitle(p, 'Corrected text');
+    const note = await p.locator('.fix-note').textContent();
+    assert(note.includes(says) && note.includes('Only the spelling was checked, on this device.'), `the reason is said: ${note}`);
+    assert(!(await p.locator('.fix-by a').count()), 'the online checker is not named as having checked it');
+    assert((await p.locator('.fix-box').textContent()) === 'the pump is late, scuffulr', 'the spelling is corrected here: ' + await p.locator('.fix-box').textContent());
+    assert((await p.locator('.fix-ch.is-guess').count()) === 1 && (await p.locator('.fix-ch.is-guess').textContent()) === 'scuffulr', 'a far guess is marked to check, not used');
+    assert((await p.locator('.fix-hint').textContent()).includes('1 word to check'), 'and the hint says so: ' + await p.locator('.fix-hint').textContent());
+    if (mode.busy) await shot(p, '30c-laptop-corrected-offline');
+    await p.click('#fix-keep');
+    await noSheet(p);
+    assert((await comp.inputValue()) === 'teh pumpp is late, scuffulr', `text untouched until Use, when ${says}`);
     await until(async () => !(await p.locator('.composer .fix-btn').isDisabled()), 'the button comes back');
   }
   Object.assign(checkers.state.mode, { busy: false, broke: false, down: false });
+  await comp.fill('teh pumpp is late');
   // The text changes while the checker is still thinking: the answer is not used.
   checkers.state.mode.slow = 700;
   await p.locator('.composer .fix-btn').click();
@@ -796,7 +826,7 @@ await step('Correct for subtasks: all of them, and the one being typed, in one c
   assert((await p.locator('.fix-hint').textContent()).startsWith('5 changes'), 'five changes in all');
   await sleep(350);
   await shot(p, '35-laptop-corrected-subtasks');
-  await p.locator('.fix-item').nth(1).locator('.fix-ch').nth(2).click();     // keep my own "clinet"
+  await pickChoice(p, p.locator('.fix-item').nth(1).locator('.fix-ch').nth(2), /^Keep "clinet"$/);     // keep my own "clinet"
   assert((await p.locator('.fix-hint').textContent()).startsWith('4 of 5 changes'), 'the count follows across the boxes');
   await p.click('#fix-use');
   await noSheet(p);
@@ -819,6 +849,46 @@ await step('Correct for subtasks: all of them, and the one being typed, in one c
   await p.click('#fix-use');
   await toastSays(p, 'Subtask corrected. 1 changed meanwhile and was left as it is');
   await until(() => same(subs(), ['Get the sampels today', 'Send the report to the client', 'Call the lab']), 'the edited one stays as typed, the other is corrected');
+  await closeTask(p);
+});
+
+await step('Correct: Always keep a word; it is saved with the tasks, left alone next time, and listed in My words', async () => {
+  const p = laptop.page;
+  const remoteWords = () => ((remote() || { settings: {} }).settings.words || []);
+  await view(p, 'all');
+  await openTask(p, 'Chase the lab results before Friday');
+  const comp = p.locator('.composer .comp-text');
+  await comp.fill('The qatrana pumpp is ready');
+  await p.locator('.composer .fix-btn').click();
+  await sheetTitle(p, 'Corrected text');
+  assert((await p.locator('.fix-ch').count()) === 2, 'two words are marked');
+  await pickChoice(p, p.locator('.fix-ch').first(), /^Always keep "qatrana"$/);
+  await toastSays(p, '"qatrana" is kept from now on');
+  assert((await p.locator('.fix-box').textContent()) === 'The qatrana pump is ready', 'my word stays: ' + await p.locator('.fix-box').textContent());
+  await p.click('#fix-use');
+  await noSheet(p);
+  assert((await comp.inputValue()) === 'The qatrana pump is ready', 'the box holds my word and the corrected one');
+  await until(() => remoteWords().includes('qatrana'), 'the word is saved with the tasks on GitHub');
+  // The next check leaves it alone, and the online checker's flag on it is not shown.
+  await comp.fill('The qatrana visit is booked');
+  await p.locator('.composer .fix-btn').click();
+  await toastSays(p, 'found nothing to correct');
+  // My words lists it, and a word can be added and removed there.
+  await p.click('#menu-btn');
+  assert(/1 word Correct leaves as you typed/.test(await p.locator('.menu-row', { hasText: 'My words' }).textContent()), 'the menu counts my words');
+  await p.locator('.menu-row', { hasText: 'My words' }).click();
+  await sheetTitle(p, 'My words');
+  assert((await p.locator('.word-chip').allTextContents()).join() === 'qatrana', 'the word is listed');
+  await p.fill('#word-new', 'Zibrax');
+  await p.press('#word-new', 'Enter');
+  await until(async () => (await p.locator('.word-chip').allTextContents()).join() === 'qatrana,zibrax', 'a typed word is added, in small letters');
+  await shot(p, '35b-laptop-my-words');
+  await p.locator('.word-chip', { hasText: 'qatrana' }).locator('.word-x').click();
+  await until(async () => (await p.locator('.word-chip').allTextContents()).join() === 'zibrax', 'a word is removed');
+  await until(() => remoteWords().join() === 'zibrax', 'the change reaches GitHub');
+  await p.keyboard.press('Escape');
+  await noSheet(p);
+  await comp.fill('');
   await closeTask(p);
 });
 
@@ -1301,7 +1371,7 @@ await step('after one visit the app opens with no connection at all', async () =
   const page = await ctx.newPage();
   await page.goto(mock.siteUrl);
   await page.evaluate(() => navigator.serviceWorker.ready);
-  await until(() => page.evaluate(async () => { const c = await caches.open('my-tasks-v8'); const urls = (await c.keys()).map((r) => r.url); return urls.length >= 23 && ['js/correct.js', 'js/reminders.js', 'icons/badge-96.png'].every((f) => urls.some((u) => u.endsWith(f))); }), 'app files saved for offline use, the new ones included');
+  await until(() => page.evaluate(async () => { const c = await caches.open('my-tasks-v9'); const urls = (await c.keys()).map((r) => r.url); return urls.length >= 24 && ['js/correct.js', 'js/spell.js', 'js/reminders.js', 'icons/badge-96.png'].every((f) => urls.some((u) => u.endsWith(f))); }), 'app files saved for offline use, the new ones included');
   await page.locator('.setup .btn', { hasText: 'Not now' }).click();
   await until(async () => !(await page.locator('.overlay').count()), 'sheet closed');
   await nav(page, 'list');

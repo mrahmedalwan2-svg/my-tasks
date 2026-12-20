@@ -23,7 +23,7 @@ The app is only these files. Your tasks are not in this repo. They are saved in 
 - Write updates. Each one is stamped with the time. Attach files up to 25 MB each.
 - A repeating task adds its next copy when you finish it, and asks first if you tick a copy before its date.
 - Attached Outlook `.msg` and `.eml` emails open as readable text, on the phone too. They are read in the background with a time limit, so a damaged file cannot freeze the page.
-- **Correct.** A button beside the task title, the notes, the subtasks and the update box fixes spelling and grammar. It shows the corrected text with every change marked, and a tap on a change keeps your own words. See "Text correction" below.
+- **Correct.** A button beside the task title, the notes, the subtasks and the update box fixes spelling and grammar. It shows the corrected text with every change marked; a tap on a change offers the other words that fit, keeps your own word, or keeps it always. See "Text correction" below.
 - **Reminders.** A notification on the phone and the computer in the morning, with what is due today and what is late. See "Reminders" below.
 - Copy a week summary as text, or export every task to a `.csv` file for Excel.
 - A change on one device shows on the others in about 15 seconds. With no connection, changes wait on the device and go up later.
@@ -41,9 +41,13 @@ On an iPhone, an app added to the Home Screen keeps its own storage. Connect it 
 
 ## Text correction
 
-Correct sends the text of one box (or, for subtasks, all of a task's subtasks in one go) to [LanguageTool](https://languagetool.org), a free online checker, and shows the result before anything changes. The checker finds spelling and grammar mistakes by rule, and the app applies its first suggestion for each one. Nothing else is sent, and nothing is sent until you press the button. The first time, the app says where the text goes and asks.
+Correct uses two free checkers together, and no AI. It sends the text of one box (or, for subtasks, all of a task's subtasks in one go) to [LanguageTool](https://languagetool.org), a free online checker that finds spelling and grammar mistakes by rule. Nothing else is sent, and nothing is sent until you press the button. The first time, the app says where the text goes and asks.
 
-The app leaves alone what a spelling checker cannot know: codes with a digit, short forms in capitals, names in mid-sentence, and the words in your account and people names. It keeps plain typing (no curly quotes or long dashes).
+At the same time a spelling checker on the device (`js/spell.js`) reads the text with a list of about 128,000 English words, British and American, and how often each is used. It knows the slips that keyboards cause: a neighbouring key, a letter missing or typed twice, two letters swapped, b for p. It catches what the online checker cannot read, such as "imoroveimg" (improving) or a digit typed for a letter ("d3sign"), and when there are several possible words it picks the likeliest, favouring the words you use in your own tasks. British spellings such as colour or organise are left alone. If the online checker is busy or you are offline, the spelling is still checked on the device and the app says so. The word list (about 320 KB) is fetched the first time you press Correct and is then kept for offline use.
+
+You see the result before anything changes. A tap on a marked change offers the other words that fit, keeps your own word, or keeps it always: Always keep adds the word to My words (Menu, My words), which is saved with your tasks so every device leaves it alone. A word that may be misspelt but has no close match is marked with a wavy line and not changed until you choose.
+
+The app also leaves alone what a spelling checker cannot know: codes with a digit, short forms in capitals, names in mid-sentence, e-mail addresses and links, and the words in your account and people names. It keeps plain typing (no curly quotes or long dashes).
 
 ## Reminders
 
@@ -82,13 +86,14 @@ The data file carries a version number. An app that is older than the data does 
 | `js/app.js`, `js/dom.js` | The frame, the list, the task page, sheets and menus |
 | `js/views.js`, `js/charts.js`, `js/parts.js` | The dashboard, the board and the calendar, their drawings, and the small labels on a task |
 | `js/mail.js`, `js/mail-worker.js`, `js/mail-read.js` | Email preview. The file is read in a background worker. Loaded only when used |
-| `js/correct.js` | Text correction: asking the checker, which words to leave alone, and the list of changes |
+| `js/correct.js` | Text correction: asking the online checker, which words to leave alone, choosing the likeliest word, and the list of changes |
+| `js/spell.js` | The spelling checker on the device: the word list, the keyboard slips, and the likeliest words |
 | `js/smart.js` | Smart add: reads a date, an account, a priority and a person from a task name |
 | `js/cmdk.js` | The command menu (Ctrl+K): draws the list and steers it with the keyboard |
 | `js/theme.js` | Picks the light or the dark look before the page is drawn |
 | `js/reminders.js` | Turns reminders on and off for this device |
 | `js/qr.js` | The connect code. Loaded only when used |
-| `js/vendor/` | Three open-source libraries, with their licences |
+| `js/vendor/` | Three open-source libraries and the English word list, with their licences |
 | `sw.js`, `manifest.webmanifest`, `icons/` | Opening without a connection, showing a reminder, and adding to a phone's Home Screen |
 | `reminders/` | The reminder job for the data repo, with its guide |
 | `tests/` | Checks for the data rules, smart add, the correction rules, the reminder job and the whole app |
@@ -109,6 +114,7 @@ git push origin main main:gh-pages
 node tests/model.test.mjs       # the data rules
 node tests/smart.test.mjs       # smart add: dates, accounts, priorities and people in a task name
 node tests/correct.test.mjs     # the correction rules and the reminder time
+node tests/spell.test.mjs       # the spelling checker on the device: typos, keyboard slips, no false alarms
 node tests/reminders.test.mjs   # the reminder job, against a stand-in for the notification library
 node tests/e2e.mjs              # the whole app as a laptop and a phone, against stand-ins for GitHub and the checker
 ```

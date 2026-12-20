@@ -741,6 +741,25 @@ function openNewTask(pre = {}) {
 
 // Words the checker leaves alone: the names of your accounts and people.
 const keepWords = () => fix.keepList([...accounts().map((a) => a.name), ...people()]);
+// Your own words, kept with "Always keep". They are saved with the tasks, so every device has them.
+const myWords = () => fix.cleanWords(S.data.settings.words);
+// What Correct needs to know: words to leave alone, your words, and how often you use each word.
+function spellOpts() {
+  const texts = [];
+  for (const t of Object.values(S.data.tasks)) {
+    if (t.gone) continue;
+    texts.push(t.title, t.notes);
+    for (const x of M.liveSubs(t)) texts.push(x.text);
+    for (const u of M.liveUpdates(t)) texts.push(u.text);
+  }
+  return { keep: keepWords(), mine: new Set(myWords()), often: fix.wordCounts(texts) };
+}
+function keepAlways(word) {
+  const w = fix.cleanWords([word])[0];
+  if (!w) return;
+  store.mutate((d, now) => { d.settings.words = fix.cleanWords([...(d.settings.words || []), w]); d.settings.updatedAt = now; });
+  toast(`"${word}" is kept from now on. Menu, My words to change this.`);
+}
 
 // A Correct button for one text box. kind: 'button' (with a label), 'link' (small, beside a field label) or 'icon'.
 function correctBtn(getEl, { kind = 'button', label = 'Correct', after } = {}) {
@@ -771,68 +790,97 @@ async function okToSend(what) {
   return yes;
 }
 
+// Nothing to change: said plainly, with the reason when only the spelling could be checked.
+const nothingFound = (r) => toast(r.online ? 'The checker found nothing to correct.' : `No spelling mistakes found. ${r.note}`, { ms: r.online ? 4500 : 8000 });
+
 async function correctField(el, after) {
   const original = el.value;
   if (!original.trim()) { toast('Write something first, then press Correct.'); return; }
   if (!(await okToSend('the text of this box'))) return;
-  let fixed;
-  try { fixed = await fix.correct(original, { keep: keepWords() }); }
+  let r;
+  try { r = await fix.suggest(original, spellOpts()); }
   catch (e) { toast(e.message || 'The text could not be checked.', { tone: 'bad', ms: 8000 }); return; }
   if (!el.isConnected) return;
   if (el.value !== original) { toast('The text changed while it was being checked. Press Correct again.'); return; }
-  const parts = fix.diff(original, fixed);
-  if (!fix.changeCount(parts)) { toast('The checker found nothing to correct.'); return; }
-  openCorrection(el, original, parts, after);
+  const parts = fix.partsOf(original, r.edits);
+  if (!fix.changeCount(parts)) { nothingFound(r); return; }
+  openCorrection(el, original, parts, after, r);
 }
 
 // One box: put the chosen text back, and offer Undo.
-function openCorrection(el, original, parts, after) {
+function openCorrection(el, original, parts, after, info) {
   openCorrections([{ parts }], ([out]) => {
     if (!el.isConnected) return;
     if (el.value !== original) { toast('The text changed meanwhile. Press Correct again.'); return; }
     if (out === original) return;
     putText(el, out, after);
     toast('Text corrected', { action: 'Undo', onAction: () => { if (el.isConnected && el.value === out) putText(el, original, after); } });
-  });
+  }, 'Corrected text', info);
 }
 
-// Shows corrected text with every change marked. A tap on a change takes it back.
+// Shows corrected text with every change marked. A tap on a change offers the other
+// words that fit, your own words, and Always keep for a word the checkers do not know.
 // items: [{ caption, parts }], one per text. onUse gets the chosen text of each, in order.
-function openCorrections(items, onUse, title = 'Corrected text') {
+// info: { online, note } from the check.
+function openCorrections(items, onUse, title = 'Corrected text', info = { online: true, note: '' }) {
   const hint = h('p', { class: 'muted fix-hint' });
-  const total = items.reduce((n, x) => n + fix.changeCount(x.parts), 0);
+  const all = items.flatMap((x) => x.parts.filter((p) => p.same === undefined));
+  const total = all.length;
+  const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
   const say = (p) => {
     const from = p.from.trim(), to = p.to.trim();
-    if (!p.on) return to ? `Your own words are kept: ${from || 'nothing here'}. Press to use the correction: ${to}.` : `Your own words are kept: ${from}. Press to remove them.`;
+    if (!p.on && p.guess) return `Possible spelling mistake: ${from}. Press to choose a word.`;
+    if (!p.on) return `Your own words are kept: ${from || 'nothing here'}. Press to choose.`;
     if (!to) return `Removed: ${from}. Press to keep it.`;
     if (!from) return `Added: ${to}. Press to leave it out.`;
-    return `Changed ${from} to ${to}. Press to keep your own.`;
+    return `Changed ${from} to ${to}. Press to pick another word or keep yours.`;
   };
   const count = () => {
-    const used = items.reduce((n, x) => n + x.parts.filter((p) => p.same === undefined && p.on).length, 0);
-    hint.textContent = used === total ? `${total} ${total === 1 ? 'change' : 'changes'}, marked in the text. Tap one to keep your own words.` : `${used} of ${total} ${total === 1 ? 'change' : 'changes'} will be used. Tap a marked word to switch it.`;
+    const used = all.filter((p) => p.on).length;
+    const guesses = all.filter((p) => !p.on && p.guess).length;
+    const changes = total - guesses;
+    if (guesses && !used) hint.textContent = `${plural(guesses, 'word', 'words')} may be misspelt. Tap one to choose a word.`;
+    else if (guesses) hint.textContent = `${plural(used, 'change', 'changes')} marked, and ${plural(guesses, 'word', 'words')} to check. Tap one to choose.`;
+    else if (used === changes) hint.textContent = `${plural(changes, 'change', 'changes')}, marked in the text. Tap one to pick another word or keep yours.`;
+    else hint.textContent = `${used} of ${plural(changes, 'change', 'changes')} will be used. Tap a marked word to change it.`;
   };
   const boxes = items.map((x) => {
     const box = h('div', { class: 'fix-box', dir: 'auto' });
-    const draw = () => {
+    const draw = (focusAt = -1) => {
       box.replaceChildren(...x.parts.map((p, i) => {
         if (p.same !== undefined) return document.createTextNode(p.same);
         const shown = p.on ? (p.to.trim() ? p.to : p.from) : (p.from.trim() ? p.from : p.to);
         const cut = p.on ? !p.to.trim() : !p.from.trim();
-        const flip = () => { p.on = !p.on; draw(); count(); const again = box.querySelector(`[data-i="${i}"]`); if (again) again.focus(); };
-        return h('span', { class: `fix-ch ${p.on ? 'is-on' : 'is-off'}${cut ? ' is-cut' : ''}`, role: 'button', tabindex: '0', 'aria-pressed': p.on ? 'true' : 'false', 'aria-label': say(p), dataset: { i: String(i) },
-          onclick: flip, onkeydown: (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); flip(); } } }, shown);
+        const pick = (el) => chooseWord(el, p, () => { draw(i); count(); });
+        return h('span', { class: `fix-ch ${p.on ? 'is-on' : 'is-off'}${cut ? ' is-cut' : ''}${!p.on && p.guess ? ' is-guess' : ''}`, role: 'button', tabindex: '0', 'aria-haspopup': 'menu', 'aria-label': say(p), dataset: { i: String(i) },
+          onclick: (e) => pick(e.currentTarget), onkeydown: (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); pick(e.currentTarget); } } }, shown);
       }));
+      const again = focusAt >= 0 && box.querySelector(`[data-i="${focusAt}"]`);
+      if (again) again.focus();
     };
     draw();
     return items.length > 1 ? h('div', { class: 'fix-item' }, h('p', { class: 'fix-cap', dir: 'auto' }, x.caption || ''), box) : box;
   });
   count();
   const use = () => { const outs = items.map((x) => fix.joined(x.parts)); closeLayer(); onUse(outs); };
-  const by = h('p', { class: 'muted fix-by' }, 'Checked by ', h('a', { href: 'https://languagetool.org', target: '_blank', rel: 'noopener' }, 'LanguageTool'), ', a free online checker.');
+  const by = info.online
+    ? h('p', { class: 'muted fix-by' }, 'Checked by ', h('a', { href: 'https://languagetool.org', target: '_blank', rel: 'noopener' }, 'LanguageTool'), ', a free online checker, and the word list on this device.')
+    : h('p', { class: 'fix-by fix-note' }, icon('alert', 16), h('span', {}, info.note));
   const body = h('div', { class: 'fix' }, items.length > 1 ? h('div', { class: 'fix-list' }, boxes) : boxes[0], hint, by,
-    h('div', { class: 'btn-row' }, h('button', { type: 'button', class: 'btn', id: 'fix-keep', onclick: () => closeLayer() }, 'Keep mine'), h('button', { type: 'button', class: 'btn btn-main', id: 'fix-use', onclick: use }, 'Use this')));
+    h('div', { class: 'btn-row' }, h('button', { type: 'button', class: 'btn', id: 'fix-keep', onclick: () => closeLayer() }, 'Keep mine'), h('button', { type: 'button', class: 'btn btn-main', id: 'fix-use', onclick: use }, 'Use this text')));
   openSheet({ title, body });
+}
+
+// The choices for one marked change: the words that fit, best first, then your own.
+function chooseWord(el, p, redraw) {
+  const from = p.from.trim();
+  const options = [p.to, ...(p.alts || [])].filter((v, k, list) => v !== undefined && v !== p.from && list.indexOf(v) === k);
+  const items = options.map((v) => ({ label: v.trim() || 'Leave it out', icon: p.on && p.to === v ? 'check' : null, run: () => { p.to = v; p.on = true; redraw(); } }));
+  items.push({ label: from ? `Keep "${from}"` : 'Leave it as it was', icon: p.on ? null : 'check', run: () => { p.on = false; p.guess = false; redraw(); } });
+  if (p.spell && from && !/\s/.test(from) && !myWords().includes(from.toLowerCase())) {
+    items.push({ label: `Always keep "${from}"`, icon: 'keep', run: () => { p.on = false; p.guess = false; redraw(); keepAlways(from); } });
+  }
+  popMenu(el, items);
 }
 
 // The subtasks of a task, and the one being typed in the Add a subtask box, in one check.
@@ -843,13 +891,13 @@ async function correctSubtasks(id, input) {
   if (input.value.trim()) items.push({ sub: null, original: input.value, caption: 'New subtask, not added yet' });
   if (!items.length) { toast('Add a subtask first, then press Correct.'); return; }
   if (!(await okToSend('the text of your subtasks'))) return;
-  let fixed;
-  try { fixed = await fix.correctMany(items.map((x) => x.original), { keep: keepWords() }); }
+  let r;
+  try { r = await fix.suggestMany(items.map((x) => x.original), spellOpts()); }
   catch (e) { toast(e.message || 'The subtasks could not be checked.', { tone: 'bad', ms: 8000 }); return; }
   if (!D || D.id !== id) return;
-  items.forEach((x, i) => { x.parts = fix.diff(x.original, fixed[i]); });
+  items.forEach((x, i) => { x.parts = fix.partsOf(x.original, r.lists[i]); });
   const changed = items.filter((x) => fix.changeCount(x.parts));
-  if (!changed.length) { toast('The checker found nothing to correct.'); return; }
+  if (!changed.length) { nothingFound(r); return; }
   openCorrections(changed, (outs) => {
     const edits = [];
     let typed = null, skipped = 0;
@@ -880,7 +928,7 @@ async function correctSubtasks(id, input) {
     };
     const n = done.length + (typed ? 1 : 0);
     toast(`${n === 1 ? 'Subtask' : `${n} subtasks`} corrected${skipped ? `. ${skipped} changed meanwhile and ${skipped === 1 ? 'was' : 'were'} left as ${skipped === 1 ? 'it is' : 'they are'}` : ''}`, { action: 'Undo', onAction: undo });
-  }, 'Corrected subtasks');
+  }, 'Corrected subtasks', r);
 }
 
 /* ---------- the task page ---------- */
@@ -1360,13 +1408,14 @@ function openMenu() {
     item('bell', 'Reminders', remind.isOn() ? `On for this ${store.device()}` : 'A notification when tasks are due or late', openReminders),
     item('copy', 'Copy week summary', 'Done, in progress, waiting and overdue, by account', copyWeek),
     item('grid', 'Appearance', `${LOOKS[lookNow()][0]} now. Choose light, dark or automatic`, openAppearance),
+    item('spell', 'My words', myWords().length ? `${myWords().length} ${myWords().length === 1 ? 'word' : 'words'} Correct leaves as you typed` : 'Names and terms Correct should leave as you typed', openMyWords),
     touch() ? null : item('search', 'Command menu', `${MOD}+K: jump to any task, screen or action`, openCommandMenu),
     item('download', 'Export to Excel', 'All tasks as a .csv file that Excel opens', exportCsv),
     item('download', 'Download a backup', 'Everything as one .json file', () => saveBlob(new Blob([store.backupText()], { type: 'application/json' }), `my-tasks-backup-${M.today()}.json`)),
     store.connected() ? item('phone', 'Connect another device', 'Show a code or link for your phone or laptop', openDeviceSheet) : null,
     item('sync', store.connected() ? 'Sync and connection' : 'Connect GitHub', store.connected() ? S.cfg.repo : 'Sync between devices and attach files', store.connected() ? openSyncSheet : () => openSetup()),
     item('note', 'How it works', 'A one-minute guide', openHelp),
-    h('p', { class: 'menu-ver' }, 'My Tasks 4.4', h('br'), 'Created by ', h('b', {}, 'Ahmed Alwan')));
+    h('p', { class: 'menu-ver' }, 'My Tasks 4.5', h('br'), 'Created by ', h('b', {}, 'Ahmed Alwan')));
   openSheet({ title: 'Menu', body });
 }
 
@@ -1374,6 +1423,34 @@ async function copyWeek() {
   if (await copyText(M.weekText(S.data))) toast('Week summary copied. Paste it into an email.');
 }
 function exportCsv() { saveBlob(new Blob([M.toCSV(S.data)], { type: 'text/csv' }), `my-tasks-${M.today()}.csv`); }
+
+/* ---------- my words: names and terms Correct leaves alone ---------- */
+
+function openMyWords() {
+  const list = h('div', { class: 'words-list' });
+  const input = h('input', { type: 'text', class: 'input', id: 'word-new', placeholder: 'A name or a term', autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false', maxlength: '40', 'aria-label': 'Word to keep' });
+  const save = (words) => store.mutate((d, now) => { d.settings.words = fix.cleanWords(words); d.settings.updatedAt = now; });
+  const draw = () => {
+    const words = myWords();
+    list.replaceChildren(...(words.length ? words.map((w) => h('span', { class: 'word-chip', dir: 'auto' }, h('span', {}, w),
+      h('button', { type: 'button', class: 'word-x', 'aria-label': `Remove ${w}`, onclick: () => { save(myWords().filter((x) => x !== w)); draw(); toast(`"${w}" removed`, { action: 'Undo', onAction: () => { save([...myWords(), w]); } }); } }, icon('close', 14))))
+      : [h('p', { class: 'muted words-empty' }, 'No words yet. When Correct marks a name or a term you meant, tap it and choose Always keep, or add it here.')]));
+  };
+  const add = (e) => {
+    e.preventDefault();
+    const w = fix.cleanWords([input.value])[0];
+    if (!w) { toast('Type one word: letters, digits, a hyphen or an apostrophe.'); return; }
+    if (!myWords().includes(w)) save([...myWords(), w]);
+    input.value = '';
+    draw();
+    input.focus();
+  };
+  draw();
+  openSheet({ title: 'My words', body: h('div', { class: 'words' },
+    h('p', { class: 'muted' }, 'Correct leaves these words as you typed them and can suggest them. They are saved with your tasks, so all your devices use them. The names of your accounts and people are left alone too.'),
+    h('form', { class: 'words-add', onsubmit: add }, input, h('button', { type: 'submit', class: 'btn btn-main' }, 'Add')),
+    list) });
+}
 
 /* ---------- appearance: light, dark or automatic ---------- */
 
@@ -1640,7 +1717,7 @@ function openHelp() {
       li('Task page.', 'Tap a task to open it. Add subtasks and tick them, and the progress bar fills by itself. Write updates and attach emails, Word files, PDFs or photos up to 25 MB each.'),
       li('Finish.', 'Tap the circle. A repeating task then adds its next copy, and asks first if you tick a copy before its date.'),
       li('Swipe.', 'On a phone, swipe a task in the list to the right to finish it, or to the left to move it to tomorrow. Each one can be undone.'),
-      li('Correct.', 'Press Correct beside a title, the notes, the subtasks or an update to fix spelling and grammar. Every change is marked, and a tap on one keeps your own words.'),
+      li('Correct.', 'Press Correct beside a title, the notes, the subtasks or an update to fix spelling and grammar. Every change is marked: tap one to pick another word, keep yours, or Always keep a name or term. The spelling is also checked with a word list on your device, which catches badly mangled words and works offline.'),
       li('Reminders.', 'Menu, Reminders turns on a morning notification on this device with what is due today and what is late. Turn it on once on each device.'),
       li('Report.', 'Menu, Copy week summary gives a text you can paste into an email. Export to Excel gives every task.'),
       li('Keyboard.', `On a computer, ${MOD}+K opens the command menu: type part of a task's name, a screen or an action and press Enter. N adds a task, / searches, 1 to 4 switch screens.`),
@@ -1648,7 +1725,7 @@ function openHelp() {
       li('Sync.', 'Changes save to your private GitHub repo and show on your other devices within about 15 seconds. Without a connection they wait on the device and go up later.'),
       li('Older tasks.', 'Tasks finished more than 30 days ago move to List, Done, Show older finished tasks.'),
       li('Home Screen.', 'On the phone, use the browser menu to add this page to the Home Screen. It then opens like an app.')),
-    h('p', { class: 'help-by' }, 'My Tasks 4.4, created by ', h('b', {}, 'Ahmed Alwan'), '.')) });
+    h('p', { class: 'help-by' }, 'My Tasks 4.5, created by ', h('b', {}, 'Ahmed Alwan'), '.')) });
 }
 
 /* ---------- the app's mark ---------- */
@@ -1729,7 +1806,7 @@ function start() {
   if ('serviceWorker' in navigator && window.isSecureContext) {
     // The service worker asks which version this page runs, so it can reload pages left on an older one.
     navigator.serviceWorker.addEventListener('message', (e) => {
-      if (e.data && e.data.type === 'version?' && e.ports && e.ports[0]) e.ports[0].postMessage({ v: 8 });
+      if (e.data && e.data.type === 'version?' && e.ports && e.ports[0]) e.ports[0].postMessage({ v: 9 });
       // A tap on a reminder while the app is open: show what is due.
       if (e.data && e.data.type === 'show' && e.data.view === 'today') showDue();
     });
