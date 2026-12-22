@@ -8,25 +8,25 @@
 
 ## Execution & Validation (Highest Priority)
 1. **[2026-12-20] Nothing is pushed on untested code**
-   Do instead: while iterating, rerun only the steps you touched with `E2E_ONLY="first visit,adding tasks saves,the phone connects,accounts:,<your step>"`; before pushing, run `node tests/model.test.mjs`, `node tests/smart.test.mjs`, then the full `node tests/e2e.mjs` (set `MSG_SAMPLES`; allow about 3 minutes, use a timeout of 570 s or more). Push only on zero failures and no "Page problems" line.
+   Do instead: while iterating, rerun only the steps you touched with `E2E_ONLY="first visit,adding tasks saves,the phone connects,accounts:,<your step>"`; before pushing, run `node tests/model.test.mjs`, `node tests/agenda.test.mjs`, `node tests/smart.test.mjs`, then the full `node tests/e2e.mjs` (set `MSG_SAMPLES`; allow about 3 minutes, use a timeout of 570 s or more). Push only on zero failures and no "Page problems" line.
 2. **[2026-12-20] The live site is the `gh-pages` branch, not `main`**
    Do instead: `git push origin main main:gh-pages`, wait about 70 s, then fetch `index.html` or a file not fetched before to confirm. The bare site address can come back as a stored copy.
-3. **[2026-12-20] An older open page can drop details that a newer version saved**
+3. **[2026-12-22] In `sw.js`, waiting for `page.navigate()` inside activate blocks both for minutes**
+   Do instead: start the reload and do not wait for it (the page can only be answered once activation is over). The step "an update reaches a page that was left open" checks it.
+4. **[2026-12-20] An older open page can drop details that a newer version saved**
    Do instead: when the data gains a field (as `start` did in 4.2, VERSION 2), add it to `TASK_FIELDS`, raise `VERSION` in `js/model.js` (older apps then stop writing), bump `CACHE`/`PAGE_VERSION` in `sw.js` and the `{ v }` answer in `js/app.js`; tests read the version, never hard-code it.
-4. **[2026-12-20] CSS changes break layouts that tests do not see**
+5. **[2026-12-20] CSS changes break layouts that tests do not see**
    Do instead: take screenshots at 390, 320, 820 and 1440 px (phone, small phone, tablet, laptop), with tasks and with an empty list, and look at them before pushing. In phone emulation open things with `.tap()` before judging a grey box: a `.click()` leaves a pointer-hover look that real phones never show.
-5. **[2026-12-20] Only the visible screen is kept in the page**
+6. **[2026-12-20] Only the visible screen is kept in the page**
    Do instead: let `renderView()` clear the other three screens. In tests, switch screen with the `nav()` helper before selecting rows or cards.
-6. **[2026-12-20] A text box sized while hidden gets zero height**
+7. **[2026-12-20] A text box sized while hidden gets zero height**
    Do instead: show the task panel first, then build it (`showDetail()` before `buildDetail()`).
-7. **[2026-12-20] Restyling breaks tests that hold on to class names**
-   Do instead: keep every class the tests use (`grep -oE "'\.[a-z0-9-]+" tests/e2e.mjs | sort -u`); add new classes, never rename old ones.
-8. **[2026-12-20] A responsive rule placed before the base rule is lost**
+8. **[2026-12-22] The owner's real tasks are in the data repo, and he changes them all day**
+   Do instead: never write or rebuild `active.json`. Before publishing, run `/home/claude/work/v5/safety.mjs` and `upgrade.mjs` beside it (a private copy of his data: looking around writes nothing, one change touches one task, the live and the new version work side by side, and the update itself goes through on an open page) and keep a restore point as a branch of the data repo (tag pushes are dropped without a message; branches work).
+9. **[2026-12-20] A responsive rule placed before the base rule is lost**
    Do instead: put each `@media` or `@container` override after the base rule it changes (same specificity, later wins).
-9. **[2026-12-20] A sticky label inside a box with `overflow: hidden` sticks to that box, not the scroller**
+10. **[2026-12-20] A sticky label inside a box with `overflow: hidden` sticks to that box, not the scroller**
    Do instead: leave overflow alone on the parents of sticky labels (the timeline's `.gt-seg`), and drop a label whose part is too narrow for it.
-10. **[2026-12-20] A `const` helper used while a view is being built throws before it is defined**
-   Do instead: write helpers that row builders call as `function` declarations (hoisted), and open each new view once in the browser before testing.
 
 ## Shell & Command Reliability
 1. **[2026-12-20] GitHub API writes and the Pages API are refused from this workspace**
@@ -57,10 +57,10 @@
    Do instead: keep the question in `okToFinish()` for a copy ticked before its date, and say the next due date in the message.
 6. **[2026-12-20] Text typed by a person must never run as code**
    Do instead: build elements with `h()` and text nodes only. No `innerHTML`. Keep the page policy at `script-src 'self'`.
-7. **[2026-12-20] The look is fixed: red and greys, flat, in a light and a dark version**
-   Do instead: use the tokens in `:root` (dark values in `:root[data-theme="dark"]`); dark fills with light text use `--fill`/`--on-fill`, red text `--red-t`, the page `--page`; text on amber or yellow chips is fixed `#2A2F30`. Check new screens in both looks. No gradients.
-8. **[2026-12-20] On a computer the account filter is in the side rail**
-   Do instead: in tests pick it with `acctFilter(page, name)` (`.chip:visible, .side-acc:visible`); the chip row is hidden from 960 px.
+7. **[2026-12-22] The look since 5.0: white pages, thin grey lines, square corners, one dark band, red only for what is late**
+   Do instead: use the tokens in `:root` (dark values in `:root[data-theme="dark"]`); no pills, shadows, round cards, icons beside words, or red buttons. Status is the square mark `statusBox()`, late is the filled red label `.due.is-late`. After a change run `/home/claude/work/v5/audit.mjs` (contrast, text size, touch size, page width in both looks) and look at 320, 390, 820 and 1440 px.
+8. **[2026-12-22] The company logo is never in this public repo**
+   Do instead: it lives in the private data repo (`brand/logo.png`, `brand/logo-dark.png`, `brand/brand.json`) and `js/brand.js` shows it on connected devices only. Public text says "your logo", no name. To change it, replace the files there and raise `v`.
 9. **[2026-12-20] Reminders come from a scheduled job in the data repo, not from the page**
    Do instead: change the time in `.github/workflows/reminders.yml` (cron is UTC; the owner is at UTC+4, so 04:30 UTC is 08:30 for him). Keep `reminders/` in this repo as the neutral copy.
 10. **[2026-12-20] A sync can redraw a screen in the middle of what the user is doing**
@@ -68,13 +68,13 @@
 
 ## User Directives
 1. **[2026-12-20] The owner wants a real task manager, not a plain list**
-   Do instead: keep the four screens (dashboard, board, calendar, list) and the task details (subtasks, priority levels, assigned person, progress) working on phone and laptop.
+   Do instead: keep the four screens (today with its summary, board, calendar, list) and the task details (subtasks, priority levels, assigned person, progress) working on phone and laptop.
 2. **[2026-12-20] Simple to use comes first**
-   Do instead: one clear way to add a task (the red plus), touch targets of 44 px or more, plain words on every button and message.
+   Do instead: one clear way to add a task (the + in the bar), touch targets of 44 px or more, plain words on every button and message.
 3. **[2026-12-20] Several layers of checking on every change**
    Do instead: unit checks, browser checks, code scans, screenshots, then a live check. Say plainly what could not be verified.
-4. **[2026-12-20] The look must match top project tools (Zoho Projects, Teamwork)**
-   Do instead: keep the dark rail, white cards, status pills, coloured avatars and the table list; show "Created by Ahmed Alwan" in the rail, the menu, the help and the setup sheet.
+4. **[2026-12-22] The look must be professional, with the company logo, and at the level of top project tools**
+   Do instead: follow the owner's own style skill for work pages (see guardrail 7); show "Created by Ahmed Alwan" at the foot of each screen, in the menu, the help and the setup sheet. If he rejects a look twice, ask which part is wrong or show two small options.
 5. **[2026-12-20] Text correction uses the free checker only, no AI**
    Do instead: keep Correct on LanguageTool plus the free word list on the device (`js/spell.js`); do not add a paid or AI option unless asked. The owner wants correction strong: catch badly mangled words, pick the likeliest word, work offline.
 6. **[2026-12-20] The morning reminder goes out at 08:30 the owner's time (UTC+4)**

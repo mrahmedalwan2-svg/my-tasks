@@ -1,12 +1,11 @@
 // fields.js: the boxes on the task page and in the New task sheet, made to read like the
 // rest of the app. A date shows as "Fri 18 Dec" with how far off it is ("2 days late"),
-// never as 12/18/2026; a person shows with their face; an account with its colour.
-// The real input stays in place underneath the words, so the device's own date picker,
-// the keyboard and the people list all work as before, and the date picker opens
-// wherever the box is pressed.
+// never as 12/18/2026, and an account shows with its colour. The real input stays in place
+// underneath the words, so the device's own date picker and the keyboard work as usual,
+// and the date picker opens wherever the box is pressed.
 
 import { h, icon } from './dom.js';
-import { avatar } from './parts.js';
+import { NO_ACCOUNT } from './parts.js';
 import * as M from './model.js';
 
 // Runs show() when the code sets the box's value, as well as when you change it.
@@ -35,7 +34,7 @@ export function dueTag(due, t = M.today()) {
 export function dateBox(input, { empty = 'No date', tagOf = () => null } = {}) {
   const text = h('span', { class: 'xf-text' });
   const tag = h('span', { class: 'due' });
-  const face = h('span', { class: 'xf-face', 'aria-hidden': 'true' }, text, tag, icon('calendar', 17));
+  const face = h('span', { class: 'xf-face', 'aria-hidden': 'true' }, text, tag, icon('calendar', 18));
   const box = h('div', { class: 'xf xf-date' }, input, face);
   const show = () => {
     const v = input.value;
@@ -55,26 +54,11 @@ export function dateBox(input, { empty = 'No date', tagOf = () => null } = {}) {
   return box;
 }
 
-// A person box: their face before the name. meWhenEmpty: an empty box means you (Assigned to).
-export function personBox(input, { meWhenEmpty = false } = {}) {
-  const spot = h('span', { class: 'xf-av', 'aria-hidden': 'true' });
-  const box = h('div', { class: 'xf xf-person' }, spot, input);
-  const show = () => {
-    const name = input.value.trim();
-    spot.replaceChildren(name ? avatar(name) : meWhenEmpty ? avatar('Me') : icon('user', 16));
-    box.classList.toggle('is-empty', !name && !meWhenEmpty);
-  };
-  watch(input, show);
-  box.refresh = show;
-  show();
-  return box;
-}
-
 // An account box: the account's colour before its name. colorOf(id) gives the colour.
 export function accountBox(select, colorOf) {
   const sw = h('i', { class: 'xf-sw', 'aria-hidden': 'true' });
   const box = h('div', { class: 'xf xf-account' }, sw, select);
-  const show = () => { sw.style.background = colorOf(select.value) || '#BEC4C9'; };
+  const show = () => { sw.style.background = colorOf(select.value) || NO_ACCOUNT; };
   watch(select, show);
   box.refresh = show;
   show();

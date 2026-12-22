@@ -1,33 +1,38 @@
-// app.js: everything you see and tap. It reads the tasks from store.js, draws the
-// frame (menu, top bar, tabs), the list and the task page, and sends every change
-// back to the store. The dashboard, the board and the calendar are drawn in views.js.
+// app.js: everything you see and tap. It reads the tasks from store.js, draws the frame
+// (the top bar, the dark band, the account filter), the list and the task page, and sends
+// every change back to the store. The Today screen is drawn in today.js, and the board, the
+// calendar and the timeline in views.js.
 
 import * as M from './model.js';
 import * as store from './store.js';
 import { S } from './store.js';
-import { h, icon, ring, openLayer, closeLayer, layerCount, openSheet, ask, popMenu, toast, copyText, saveBlob, linkify, debounce } from './dom.js';
-import { renderHome, renderBoard, renderCalendar, STATUS_COLOR } from './views.js';
-import { avatar, prioChip, dueBadge, progressBit, statusPill, OWNER } from './parts.js';
+import { h, icon, dayIcon, statusBox, openLayer, closeLayer, layerCount, openSheet, ask, popMenu, toast, copyText, saveBlob, linkify, debounce } from './dom.js';
+import { renderAgenda, renderSummary, loadChart, welcome, longDate, shortDate } from './today.js';
+import { lineOf } from './agenda.js';
+import { renderBoard, renderCalendar, calendarBand, boardItems, showColumn, COLS, DONE_DAYS } from './views.js';
+import { prioMark, dueMark, progressText, progressMark, lateText, swatch, plural, OWNER, STATUS_COLOR, NO_ACCOUNT } from './parts.js';
 import * as fix from './correct.js';
 import * as remind from './reminders.js';
+import * as brand from './brand.js';
 import * as Q from './smart.js';
 import { openPalette } from './cmdk.js';
-import { dateBox, personBox, accountBox, dueTag } from './fields.js';
+import { dateBox, accountBox, dueTag } from './fields.js';
 
+const VERSION = '5.0';
 const $ = (id) => document.getElementById(id);
 const UI_KEY = 'mytasks.ui';
-const wide = () => window.matchMedia('(min-width: 960px)').matches;
+const WIDE = window.matchMedia('(min-width: 960px)');   // a computer: tabs in the band, accounts in a row
+const wide = () => WIDE.matches;
 const touch = () => window.matchMedia('(pointer: coarse)').matches;
-const DAY_NAMES = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
-const MONTH_NAMES = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 
 function loadUi() { try { return JSON.parse(localStorage.getItem(UI_KEY)) || {}; } catch (e) { return {}; } }
 const saved = loadUi();
-// The four screens: key, short label for the tabs, icon, title for the top bar.
-const NAVS = [['home', 'Home', 'dash', 'Dashboard'], ['board', 'Board', 'board', 'Board'], ['calendar', 'Calendar', 'calendar', 'Calendar'], ['list', 'List', 'list', 'Tasks']];
+// The four screens: key, name, icon (Today's icon carries the date).
+const NAVS = [['home', 'Today', ''], ['board', 'Board', 'board'], ['calendar', 'Calendar', 'calendar'], ['list', 'List', 'list']];
 const ui = {
   nav: NAVS.some((n) => n[0] === saved.nav) ? saved.nav : 'home',
-  view: ['today', 'all', 'waiting', 'done'].includes(saved.view) ? saved.view : 'all',
+  view: ['all', 'waiting', 'done'].includes(saved.view) ? saved.view : 'all',
+  pane: 'tasks',            // the Today screen on a phone: its tasks, or the summary
   account: typeof saved.account === 'string' ? saved.account : '',
   lastAccount: typeof saved.lastAccount === 'string' ? saved.lastAccount : '',
   cal: { mode: ['week', 'timeline'].includes(saved.calMode) ? saved.calMode : 'month', cursor: M.today(), sel: M.today(), nd: false,
@@ -39,7 +44,24 @@ const ui = {
 };
 function saveUi() { try { localStorage.setItem(UI_KEY, JSON.stringify({ nav: ui.nav, view: ui.view, account: ui.account, lastAccount: ui.lastAccount, calMode: ui.cal.mode, tlZoom: ui.cal.zoom, tlGroup: ui.cal.group, tlDone: ui.cal.done, groupBy: ui.groupBy, fold: ui.fold })); } catch (e) { /* private mode */ } }
 
-const drafts = new Map();   // an update you started typing, kept per task while the page is open
+// A phone can close the page while you look something up in another app, and an update of the app
+// loads it again. So the update you were typing stays on this device until you add it, per task,
+// and the task that was open is opened again.
+const DRAFTS = 'mytasks.drafts', OPEN = 'mytasks.open';
+const drafts = {
+  all() { try { const x = JSON.parse(localStorage.getItem(DRAFTS)); return x && typeof x === 'object' ? x : {}; } catch (e) { return {}; } },
+  get(id) { const v = this.all()[id]; return typeof v === 'string' ? v : ''; },
+  set(id, text) {
+    const x = this.all();
+    x[id] = text;
+    for (const k of Object.keys(x)) { const t = S.data.tasks[k]; if (!x[k] || !t || t.gone) delete x[k]; }
+    try { if (Object.keys(x).length) localStorage.setItem(DRAFTS, JSON.stringify(x)); else localStorage.removeItem(DRAFTS); } catch (e) { /* private mode */ }
+  },
+};
+const lastOpen = {
+  get() { try { return sessionStorage.getItem(OPEN) || ''; } catch (e) { return ''; } },
+  set(id) { try { if (id) sessionStorage.setItem(OPEN, id); else sessionStorage.removeItem(OPEN); } catch (e) { /* private mode */ } },
+};
 let D = null;               // the task page that is open: its fields and state
 
 /* ---------- small lookups ---------- */
@@ -54,19 +76,16 @@ function scopeTasks() {
   if (!ui.account) return all;
   return all.filter((t) => knownAccount(t) === (ui.account === '__none' ? '' : ui.account));
 }
+const searchHits = () => allTasks().filter((t) => M.matches(t, ui.q, accountName(t.account)));
 function people() {
   const set = new Map();
   for (const t of allTasks()) for (const raw of [t.waitingOn, t.assignee]) { const n = (raw || '').trim(); if (n && !set.has(n.toLowerCase())) set.set(n.toLowerCase(), n); }
   return [...set.values()].sort((a, b) => a.localeCompare(b));
 }
 
-/* ---------- top bar and messages ---------- */
+/* ---------- the top bar ---------- */
 
-function renderHeader() {
-  const d = new Date();
-  $('view-title').textContent = ui.q.trim() ? 'Search' : (NAVS.find((n) => n[0] === ui.nav) || NAVS[0])[3];
-  $('today-line').replaceChildren(h('span', { class: 'd-long' }, `${DAY_NAMES[d.getDay()]} ${d.getDate()} ${MONTH_NAMES[d.getMonth()]}`),
-    h('span', { class: 'd-short' }, `${DAY_NAMES[d.getDay()].slice(0, 3)} ${d.getDate()} ${MONTH_NAMES[d.getMonth()].slice(0, 3)}`));
+function renderSync() {
   const labels = {
     local: ['This device only', 'is-local'], syncing: [S.lastSync ? 'Synced' : 'Loading', S.lastSync ? 'is-ok' : 'is-busy'], idle: ['Synced', 'is-ok'],
     saving: ['Saving', 'is-busy'], offline: ['Offline', 'is-warn'], auth: ['Sign in again', 'is-bad'], error: ['Sync problem', 'is-bad'],
@@ -76,12 +95,98 @@ function renderHeader() {
   btn.className = `sync ${cls}`;
   btn.querySelector('.sync-text').textContent = text;
   btn.setAttribute('aria-label', `Sync status: ${text}`);
-  const f = $('bar-filter');
-  const acc = ui.account === '__none' ? { name: 'No account', color: '#BEC4C9' } : ui.account ? accountById(ui.account) : null;
-  f.hidden = !acc || !!ui.q.trim();
-  if (acc) f.replaceChildren(h('i', { class: 'sw', style: { background: acc.color } }), h('span', { dir: 'auto' }, acc.name),
-    h('button', { type: 'button', class: 'bar-filter-x', 'aria-label': 'Show all accounts', onclick: () => { ui.account = ''; saveUi(); renderAll(); } }, icon('close', 14)));
 }
+
+function renderNav() {
+  const btn = ([key, label, ic], n) => h('button', { type: 'button', class: `nav-b${ui.nav === key ? ' is-on' : ''}`, 'aria-current': ui.nav === key ? 'page' : null, dataset: { nav: key }, onclick: () => go(key) },
+    n ? (ic ? icon(ic, 24) : dayIcon(new Date().getDate(), 24)) : null, h('span', {}, label));
+  $('top-nav').replaceChildren(...NAVS.map((n) => btn(n, 0)));
+  const tabs = NAVS.map((n) => btn(n, 1));
+  tabs.splice(2, 0, $('fab'));
+  $('tabbar').replaceChildren(...tabs);
+  for (const [key] of NAVS) $(`view-${key}`).hidden = ui.nav !== key;
+}
+
+/* ---------- the dark band: the screen's name, where things stand, its tabs and buttons ---------- */
+
+const words = (list) => list.map(([n, text]) => (n ? `${n} ${text}` : '')).filter(Boolean).join(', ');
+
+function bandOf() {
+  const tasks = scopeTasks();
+  if (ui.q.trim()) { const n = searchHits().length; return { title: 'Search', line: `${n ? plural(n, 'task') : 'No task'} for "${ui.q.trim()}".` }; }
+  if (ui.nav === 'home') {
+    const t0 = M.today();
+    const title = [h('span', { class: 'd-long' }, longDate(t0)), h('span', { class: 'd-short' }, shortDate(t0))];
+    if (!allTasks().length) return { title, line: 'Nothing here yet.' };
+    const l = lineOf(tasks, t0);
+    return {
+      title, line: [l.due, ' ', l.late ? h('b', { class: 'late' }, l.late) : l.calm, l.done ? [' ', h('span', { class: 'nw' }, l.done)] : null].flat(),
+      tabs: wide() ? [] : [['tasks', 'Tasks'], ['summary', 'Summary']].map(([v, label]) => ({ attr: 'pane', value: v, label, on: ui.pane === v, run: () => { ui.pane = v; renderBand(); renderView(); } })),
+      chart: loadChart(ctx, wide() ? 14 : 7),
+    };
+  }
+  if (ui.nav === 'board') {
+    const items = boardItems(tasks);
+    return {
+      title: 'Board', line: `${words([[items.todo.length, 'to do'], [items.doing.length, 'in progress'], [items.waiting.length, 'waiting'], [items.done.length, wide() ? `done in the last ${DONE_DAYS} days` : 'done']]) || 'No tasks'}.`,
+      tabs: wide() ? [] : COLS.map(([key, label]) => ({ attr: 'col', value: key, label, n: items[key].length, on: false, run: () => showColumn(key) })),
+    };
+  }
+  if (ui.nav === 'calendar') {
+    return { ...calendarBand(ctx), tabs: [['month', 'Month'], ['week', 'Week'], ['timeline', 'Timeline']].map(([m, label]) => ({ attr: 'mode', value: m, label, on: ui.cal.mode === m, run: () => { ui.cal.mode = m; ui.cal.cursor = ui.cal.sel; saveUi(); renderBand(); renderView(); } })) };
+  }
+  const c = M.counts(tasks);
+  const done = tasks.length - c.open;
+  return {
+    title: 'All tasks', line: `${words([[c.open, 'open'], [done, 'done']]) || 'No tasks'}.`,
+    tabs: [['all', 'Open', c.open], ['waiting', 'Waiting', c.waiting], ['done', 'Done', done]].map(([v, label, n]) => ({ attr: 'view', value: v, label, n, on: ui.view === v, run: () => { ui.navBack = null; clearSearch(); ui.view = v; saveUi(); renderAll(); } })),
+  };
+}
+
+function renderBand() {
+  const b = bandOf();
+  const big = wide();
+  const parts = (x) => (Array.isArray(x) ? x : [x]);
+  $('view-title').replaceChildren(...parts(b.title));
+  $('today-line').replaceChildren(...parts(b.line).filter(Boolean));
+  const tabs = (b.tabs || []).map((t) => h('button', { type: 'button', role: 'tab', class: `tab${t.on ? ' is-on' : ''}`, 'aria-selected': t.on ? 'true' : 'false', dataset: { [t.attr]: t.value }, onclick: t.run },
+    t.label, t.n ? h('small', {}, String(t.n)) : null));
+  $('band-x').replaceChildren(...[b.chart, big ? b.tools : null, big && tabs.length ? h('div', { class: 'stabs is-band', role: 'tablist' }, tabs) : null].filter(Boolean));
+  $('screen-tabs').replaceChildren(...(big ? [] : tabs));
+  $('tab-x').replaceChildren(...(!big && b.tools ? [b.tools] : []));
+  $('band').classList.toggle('has-chart', !!b.chart);
+  $('tabrow').hidden = !!ui.q.trim() || (!big && !tabs.length);
+}
+
+/* ---------- the account filter: a row of names on a computer, a small menu on a phone ---------- */
+
+function pickAccount(id) { ui.account = id; saveUi(); renderAll(); }
+
+function accountRows() {
+  const open = allTasks().filter((t) => t.status !== 'done');
+  const rows = [{ id: '', name: 'All accounts', n: open.length }];
+  for (const a of accounts()) rows.push({ id: a.id, name: a.name, color: a.color, n: open.filter((t) => t.account === a.id).length });
+  const none = open.filter((t) => !knownAccount(t)).length;
+  if (none || ui.account === '__none') rows.push({ id: '__none', name: 'No account', color: NO_ACCOUNT, n: none });
+  return rows;
+}
+
+function renderAccounts() {
+  const rows = accountRows();
+  $('acct-chips').replaceChildren(...rows.map((r) => h('button', { type: 'button', class: `atab${ui.account === r.id ? ' is-on' : ''}`, 'aria-pressed': ui.account === r.id ? 'true' : 'false', dataset: { account: r.id }, onclick: () => pickAccount(r.id) },
+    h('span', { dir: 'auto' }, r.name), r.n ? h('small', {}, String(r.n)) : null)));
+  const cur = rows.find((r) => r.id === ui.account) || rows[0];
+  const btn = $('acct-pick');
+  btn.classList.toggle('is-on', !!cur.id);
+  btn.hidden = !!ui.q.trim();
+  btn.setAttribute('aria-label', `Account: ${cur.name}`);
+  btn.replaceChildren(...(cur.id ? [swatch(cur.color), h('span', { dir: 'auto' }, cur.name)] : [h('span', { class: 'ap-long' }, 'All accounts'), h('span', { class: 'ap-short' }, 'Accounts')]), icon('down', 16));
+}
+function openAccountPick() {
+  popMenu($('acct-pick'), accountRows().map((r) => ({ label: r.name, note: r.n ? String(r.n) : '', lead: r.id ? swatch(r.color) : null, on: r.id === ui.account, run: () => pickAccount(r.id) })));
+}
+
+/* ---------- messages under the band ---------- */
 
 function renderBanner() {
   const root = $('banner');
@@ -106,39 +211,47 @@ function renderBanner() {
   root.replaceChildren(...(node ? [node] : []));
 }
 function banner(tone, text, actions) {
-  return h('div', { class: `banner is-${tone}` }, h('p', {}, text),
+  return h('div', { class: `wrap banner is-${tone}` }, h('p', {}, text),
     h('div', { class: 'banner-acts' }, actions.map(([label, run]) => h('button', { type: 'button', class: 'link-btn', onclick: run }, label))));
 }
 
 /* ---------- moving between the four screens ---------- */
 
-function scrollTop() { window.scrollTo(0, 0); $('main-col').scrollTop = 0; }
+function scrollTop() { window.scrollTo(0, 0); }
 
 function go(nav, opts = {}) {
   clearSearch();
-  ui.nav = nav; ui.navBack = null;
+  // Pressing Calendar again comes back to today.
+  if (nav === 'calendar' && ui.nav === 'calendar') { ui.cal.cursor = M.today(); ui.cal.sel = M.today(); }
+  ui.nav = nav; ui.navBack = null; ui.pane = 'tasks';
   if (opts.col) ui.boardCol = opts.col;
   saveUi();
   renderAll();
   scrollTop();
 }
-// Open the list on one of its tabs, and jump to a section of it if asked.
-function goList(view, sec) {
+function goList(view) {
   clearSearch();
   ui.nav = 'list'; ui.navBack = null; ui.view = view;
   saveUi();
   renderAll();
-  const el = sec ? document.querySelector(`[data-sec="${sec}"]`) : null;
-  if (el) el.scrollIntoView({ block: 'start' }); else scrollTop();
+  scrollTop();
 }
-// Where a reminder leads: today's list, for every account.
-function showDue() { ui.account = ''; goList('today'); }
+// Where a reminder leads: the Today screen, for every account.
+function showDue() { ui.account = ''; go('home'); }
 function goCalendar(date) {
   clearSearch();
+  if (ui.cal.mode === 'timeline') ui.cal.mode = 'month';
   ui.nav = 'calendar'; ui.navBack = null; ui.cal.cursor = date; ui.cal.sel = date;
   saveUi();
   renderAll();
   scrollTop();
+}
+// A press on a day of the chart: its tasks on the Today screen, or the calendar when it has none.
+function jumpTo(day) {
+  if (ui.pane !== 'tasks') { ui.pane = 'tasks'; renderBand(); renderView(); }
+  const el = document.querySelector(`.day[data-day="${day}"]`);
+  if (!el) { goCalendar(day); return; }
+  el.scrollIntoView({ block: 'start', behavior: calm() ? 'auto' : 'smooth' });
 }
 function filterAccount(id) {
   clearSearch();
@@ -161,65 +274,49 @@ function setQuery(text) {
   renderAll();
 }
 
-function renderNav() {
-  const btn = ([key, label, ic]) => h('button', { type: 'button', class: `nav-b${ui.nav === key ? ' is-on' : ''}`, 'aria-current': ui.nav === key ? 'page' : null, dataset: { nav: key }, onclick: () => go(key) }, h('i', { class: 'nav-ic' }, icon(ic, 22)), h('span', {}, label));
-  $('side-nav').replaceChildren(...NAVS.map(btn));
-  const tabs = NAVS.map(btn);
-  tabs.splice(2, 0, $('fab'));
-  $('tabbar').replaceChildren(...tabs);
-  for (const [key] of NAVS) $(`view-${key}`).hidden = ui.nav !== key;
-}
-
-// What the dashboard, the board and the calendar may ask of this file.
+// What the other screens may ask of this file.
 const drag = { id: null };   // the task being dragged on the board or the calendar
 const ctx = {
   ui, drag,
   tasks: () => scopeTasks(), all: () => allTasks(), accounts: () => accounts(), accountById: (id) => accountById(id), knownAccount: (t) => knownAccount(t),
   row: (t, opts) => row(t, opts || {}),
   openTask: (id) => openTask(id), toggleDone: (id, el) => toggleDone(id, el), moveTask: (id, status) => setStatusOf(id, status), setDue: (id, date) => setDue(id, date),
-  newTask: (pre) => openNewTask(pre), go, goList, goCalendar, filterAccount, search: searchFor,
-  redraw: () => renderView(), saveUi: () => saveUi(), canDrag: () => !touch(),
+  newTask: (pre) => openNewTask(pre), go, goList, goCalendar, filterAccount, jumpTo, search: searchFor,
+  redraw: () => { renderBand(); renderView(); }, saveUi: () => saveUi(), canDrag: () => !touch(),
   setDates: (id, patch) => setDates(id, patch), hold: (on) => { if (on) holdDraw = true; else releaseDraw(); },
 };
 
 function renderView() {
   // Only the screen you are on is kept in the page.
-  if (ui.nav !== 'home') $('view-home').replaceChildren();
+  if (ui.nav !== 'home') { $('agenda').replaceChildren(); $('summary').replaceChildren(); }
   if (ui.nav !== 'board') $('view-board').replaceChildren();
   if (ui.nav !== 'calendar') $('view-calendar').replaceChildren();
   if (ui.nav !== 'list') $('list').replaceChildren();
-  if (ui.nav === 'home') renderHome($('view-home'), ctx);
+  // The quick line is on the list, and on a computer on the Today screen too.
+  const spot = ui.nav === 'home' && wide() ? $('add-home') : $('add-list');
+  if ($('add-box').parentNode !== spot) spot.append($('add-box'));
+  $('add-input').placeholder = spot === $('add-home') ? 'Add a task for today' : 'Add a task';
+  $('add-list').hidden = !!ui.q.trim();
+  if (ui.nav === 'home') renderToday();
   else if (ui.nav === 'board') renderBoard($('view-board'), ctx);
   else if (ui.nav === 'calendar') renderCalendar($('view-calendar'), ctx);
-  else { renderTabs(); renderList(); }
+  else renderList();
+  // A task that was just added is brought into view and marked for a moment.
+  if (ui.flash) {
+    const el = document.querySelector(`.view:not([hidden]) :is(.row, .card)[data-id="${CSS.escape(ui.flash)}"]`);
+    ui.flash = null;
+    if (el) { el.classList.add('is-new'); el.scrollIntoView({ block: 'nearest' }); }
+  }
 }
 
-/* ---------- views and the account filter ---------- */
-
-function setView(v) { ui.view = v; saveUi(); renderTabs(); renderList(); }
-
-function renderTabs() {
-  const c = M.counts(scopeTasks());
-  const tab = (v, label, n) => h('button', { type: 'button', role: 'tab', class: `tab${ui.view === v ? ' is-on' : ''}`, 'aria-selected': ui.view === v ? 'true' : 'false', dataset: { view: v }, onclick: () => { ui.navBack = null; clearSearch(); ui.view = v; saveUi(); renderAll(); } },
-    label, n !== undefined ? h('small', {}, String(n)) : null);
-  $('tabs').replaceChildren(tab('today', 'Today'), tab('all', 'All', c.open), tab('waiting', 'Waiting', c.waiting), tab('done', 'Done'));
-}
-
-function renderChips() {
-  const open = allTasks().filter((t) => t.status !== 'done');
-  const chip = (id, label, color, n) => h('button', { type: 'button', class: `chip${ui.account === id ? ' is-on' : ''}`, 'aria-pressed': ui.account === id ? 'true' : 'false', dataset: { account: id },
-    onclick: () => { ui.account = id; saveUi(); renderAll(); } },
-    color ? h('i', { class: 'sw', style: { background: color } }) : null, label, n ? h('small', {}, String(n)) : null);
-  // The same filter in the side rail on a computer.
-  const item = (id, label, color, n) => h('button', { type: 'button', class: `side-acc${ui.account === id ? ' is-on' : ''}`, 'aria-pressed': ui.account === id ? 'true' : 'false', dataset: { account: id },
-    onclick: () => { ui.account = id; saveUi(); renderAll(); } },
-    color ? h('i', { class: 'sw', style: { background: color } }) : icon('grid', 16), h('span', { dir: 'auto' }, label), n ? h('small', {}, String(n)) : null);
-  const kids = [chip('', 'All accounts')], side = [item('', 'All accounts', '', open.length)];
-  for (const a of accounts()) { const n = open.filter((t) => t.account === a.id).length; kids.push(chip(a.id, a.name, a.color, n)); side.push(item(a.id, a.name, a.color, n)); }
-  const none = open.filter((t) => !knownAccount(t)).length;
-  if (none || ui.account === '__none') { kids.push(chip('__none', 'No account', '#BEC4C9', none)); side.push(item('__none', 'No account', '#BEC4C9', none)); }
-  $('acct-chips').replaceChildren(...kids);
-  $('side-accts').replaceChildren(...side);
+function renderToday() {
+  const none = !allTasks().length;
+  const summary = !wide() && ui.pane === 'summary';
+  $('add-home').hidden = none;
+  $('home').classList.toggle('is-summary', summary && !none);
+  if (none) { $('agenda').replaceChildren(welcome(ctx)); $('summary').replaceChildren(); return; }
+  if (summary) $('agenda').replaceChildren(); else renderAgenda($('agenda'), ctx);
+  if (summary || wide()) renderSummary($('summary'), ctx); else $('summary').replaceChildren();
 }
 
 /* ---------- the list ---------- */
@@ -228,22 +325,8 @@ function sections() {
   const t0 = M.today();
   const tasks = scopeTasks();
   if (ui.q.trim()) {
-    const hits = allTasks().filter((t) => M.matches(t, ui.q, accountName(t.account)))
-      .sort((a, b) => (a.status === 'done') - (b.status === 'done') || M.cmpOpen(a, b));
-    return { secs: [{ key: 'hits', title: `Results for "${ui.q.trim()}"`, items: hits }], empty: ['Nothing matches.', 'Search looks in titles, notes, updates and file names.'], showAccount: true };
-  }
-  if (ui.view === 'today') {
-    const g = M.todayGroups(tasks, t0);
-    return {
-      secs: [
-        { key: 'overdue', title: 'Overdue', late: true, items: g.overdue },
-        { key: 'today', title: 'Due today', items: g.dueToday },
-        { key: 'doing', title: 'In progress', items: g.doing },
-        { key: 'upcoming', title: 'Next 7 days', items: g.upcoming },
-      ],
-      empty: ['Nothing needs you today.', 'Tasks that are overdue, due today or in progress show here. Everything else is under All.'],
-      showAccount: true, offerAll: tasks.filter((x) => x.status !== 'done').length,
-    };
+    const hits = searchHits().sort((a, b) => (a.status === 'done') - (b.status === 'done') || M.cmpOpen(a, b));
+    return { secs: [{ key: 'hits', title: '', items: hits }], empty: ['Nothing matches.', 'Search looks in titles, people, notes, updates and file names.'], flat: true };
   }
   if (ui.view === 'all') {
     const open = tasks.filter((t) => t.status !== 'done');
@@ -251,29 +334,28 @@ function sections() {
     if (ui.groupBy === 'status') {
       secs = [['doing', 'In progress'], ['waiting', 'Waiting'], ['todo', 'To do']].map(([k, title]) => ({ key: `s-${k}`, title, color: STATUS_COLOR[k], items: open.filter((t) => t.status === k).sort(M.cmpOpen) }));
     } else if (ui.groupBy === 'priority') {
-      secs = [[1, 'High priority', '#CC0000'], [0, 'Medium priority', '#43494E'], [-1, 'Low priority', '#A8AFB5']].map(([p, title, color]) => ({ key: `p-${p}`, title, color, items: open.filter((t) => M.prioOf(t) === p).sort(M.cmpOpen) }));
+      secs = [[1, 'High priority'], [0, 'Medium priority'], [-1, 'Low priority']].map(([p, title]) => ({ key: `p-${p}`, title, items: open.filter((t) => M.prioOf(t) === p).sort(M.cmpOpen) }));
     } else if (ui.groupBy === 'due') {
       const tom = M.addDays(t0, 1), wk = M.addDays(t0, 7);
       const byDue = (a, b) => ((a.due || '') < (b.due || '') ? -1 : (a.due || '') > (b.due || '') ? 1 : M.cmpOpen(a, b));
       secs = [
-        { key: 'd-late', title: 'Overdue', late: true, items: open.filter((t) => t.due && t.due < t0) },
+        { key: 'd-late', title: 'Late', late: true, items: open.filter((t) => t.due && t.due < t0) },
         { key: 'd-today', title: 'Today', items: open.filter((t) => t.due === t0) },
         { key: 'd-tom', title: 'Tomorrow', items: open.filter((t) => t.due === tom) },
         { key: 'd-week', title: 'Next 7 days', items: open.filter((t) => t.due > tom && t.due <= wk) },
         { key: 'd-later', title: 'Later', items: open.filter((t) => t.due > wk) },
-        { key: 'd-none', title: 'No due date', items: open.filter((t) => !t.due) },
+        { key: 'd-none', title: 'No date', items: open.filter((t) => !t.due) },
       ];
       for (const sec of secs) sec.items.sort(byDue);
     } else {
       secs = accounts().map((a) => ({ key: `a-${a.id}`, title: a.name, color: a.color, items: open.filter((t) => t.account === a.id).sort(M.cmpOpen) }));
-      secs.push({ key: 'a-none', title: 'No account', color: '#BEC4C9', items: open.filter((t) => !knownAccount(t)).sort(M.cmpOpen) });
+      secs.push({ key: 'a-none', title: 'No account', color: NO_ACCOUNT, items: open.filter((t) => !knownAccount(t)).sort(M.cmpOpen) });
     }
-    return { secs, empty: ['No open tasks.', 'Type in the box above and press Add.'], showAccount: ui.groupBy !== 'account', grouping: true };
+    return { secs, empty: ['No open tasks.', 'Type a name in the box above and press Add.'], grouping: true };
   }
   if (ui.view === 'waiting') {
-    const waiting = tasks.filter((t) => t.status === 'waiting');
     const groups = new Map();
-    for (const t of waiting) {
+    for (const t of tasks.filter((x) => x.status === 'waiting')) {
       const name = (t.waitingOn || '').trim();
       const k = name.toLowerCase();
       if (!groups.has(k)) groups.set(k, { key: `w-${k}`, title: name || 'Nobody named yet', items: [] });
@@ -282,7 +364,7 @@ function sections() {
     const secs = [...groups.values()];
     for (const s of secs) s.items.sort((a, b) => (a.statusAt || 0) - (b.statusAt || 0));
     secs.sort((a, b) => (a.items[0].statusAt || 0) - (b.items[0].statusAt || 0));
-    return { secs, empty: ['You are not waiting on anyone.', 'Set a task to Waiting and name the person. It shows here until they come back to you.'], showAccount: true, since: true };
+    return { secs, empty: ['You are not waiting on anyone.', 'Set a task to Waiting and name the person. It shows here until they come back to you.'], since: true };
   }
   const done = tasks.filter((t) => t.status === 'done').sort((a, b) => (b.doneAt || 0) - (a.doneAt || 0));
   const startToday = M.parseYmd(t0).getTime();
@@ -293,80 +375,81 @@ function sections() {
       { key: 'd-week', title: 'Last 7 days', items: done.filter((t) => t.doneAt < startToday && t.doneAt >= weekAgo) },
       { key: 'd-old', title: 'Earlier', items: done.filter((t) => t.doneAt < weekAgo) },
     ],
-    empty: ['Nothing finished yet.', 'Tap the circle next to a task when it is done.'],
-    showAccount: true, doneDates: true,
+    empty: ['Nothing finished yet.', 'Tick the box beside a task when it is done.'],
   };
 }
 
 const GROUPS = [['account', 'Account'], ['status', 'Status'], ['priority', 'Priority'], ['due', 'Due']];
 
 function renderList() {
-  const { secs, empty, showAccount, since, doneDates, offerAll, grouping } = sections();
+  const { secs, empty, since, grouping, flat } = sections();
   const kids = [];
   const shown = secs.filter((s) => s.items.length);
-  const searching = !!ui.q.trim();
-  if (grouping && !searching) {
-    kids.push(h('div', { class: 'list-tools' }, h('span', { class: 'lt-l' }, icon('grid', 16), h('span', {}, 'Group by')),
-      h('div', { class: 'seg2 grp', role: 'group', 'aria-label': 'Group by' }, GROUPS.map(([k, label]) =>
-        h('button', { type: 'button', class: `seg2-b${ui.groupBy === k ? ' is-on' : ''}`, 'aria-pressed': ui.groupBy === k ? 'true' : 'false', dataset: { group: k },
+  if (grouping && shown.length) {
+    kids.push(h('div', { class: 'list-tools' }, h('span', { class: 'pick-l' }, 'Group by'),
+      h('div', { class: 'pick grp', role: 'group', 'aria-label': 'Group by' }, GROUPS.map(([k, label]) =>
+        h('button', { type: 'button', class: `pick-b${ui.groupBy === k ? ' is-on' : ''}`, 'aria-pressed': ui.groupBy === k ? 'true' : 'false', dataset: { group: k },
           onclick: () => { if (ui.groupBy === k) return; ui.groupBy = k; saveUi(); renderList(); } }, label)))));
   }
-  // On a wide screen the list reads as a table. The head names its columns.
-  if (shown.length) kids.push(h('div', { class: 'thead', 'aria-hidden': 'true' }, ['Task', 'Status', 'Priority', 'Assigned to', 'Due', 'Progress'].map((x) => h('span', {}, x))));
+  // On a wide screen the list is a table. The head names its columns.
+  if (shown.length) kids.push(h('div', { class: 'thead', 'aria-hidden': 'true' }, ['Task', 'Account', ui.view === 'done' && !flat ? 'Finished' : 'Due', 'Priority', 'Status', 'Assigned to', 'Progress'].map((x) => h('span', {}, x))));
+  const byAccount = !!grouping && ui.groupBy === 'account';
+  $('list').classList.toggle('by-account', byAccount);
   for (const s of shown) {
     const key = `${ui.view}:${s.key}`;
-    const folded = !searching && !!ui.fold[key];
-    const label = [s.color ? h('i', { class: 'sw', style: { background: s.color } }) : null, h('span', { dir: 'auto' }, s.title), h('small', {}, String(s.items.length))];
-    kids.push(h('h2', { class: `sec-h${s.late ? ' is-late' : ''}${folded ? ' is-folded' : ''}`, dataset: { sec: s.key } },
-      searching ? label : h('button', { type: 'button', class: 'sec-fold', 'aria-expanded': folded ? 'false' : 'true', title: folded ? 'Show these tasks' : 'Hide these tasks',
-        onclick: () => { if (ui.fold[key]) delete ui.fold[key]; else ui.fold[key] = true; saveUi(); renderList(); } }, icon('down', 14), label)));
-    if (!folded) for (const t of s.items) kids.push(row(t, { showAccount, since, doneDates }));
+    const folded = !flat && !!ui.fold[key];
+    if (!flat) {
+      kids.push(h('h2', { class: `sec-h${s.late ? ' is-late' : ''}${folded ? ' is-folded' : ''}`, dataset: { sec: s.key } },
+        h('button', { type: 'button', class: 'sec-fold', 'aria-expanded': folded ? 'false' : 'true', title: folded ? 'Show these tasks' : 'Hide these tasks',
+          onclick: () => { if (ui.fold[key]) delete ui.fold[key]; else ui.fold[key] = true; saveUi(); renderList(); } },
+        icon('down', 14), s.color ? swatch(s.color) : null, h('span', { dir: 'auto' }, s.title), h('small', {}, String(s.items.length)))));
+    }
+    // In the table every second row of a group is grey.
+    if (!folded) s.items.forEach((t, i) => { const el = row(t, { last: true, since, account: !byAccount }); if (i % 2) el.classList.add('is-alt'); kids.push(el); });
   }
-  if (!shown.length) kids.push(h('div', { class: 'empty' }, h('p', { class: 'empty-t' }, empty[0]), h('p', {}, empty[1]),
-    offerAll ? h('button', { type: 'button', class: 'btn', onclick: () => setView('all') }, `Show all ${offerAll} open ${offerAll === 1 ? 'task' : 'tasks'}`) : null));
-  if (ui.view === 'done' && !ui.q.trim()) kids.push(olderBlock());
+  if (!shown.length) kids.push(h('div', { class: 'empty' }, h('p', { class: 'empty-t' }, empty[0]), h('p', {}, empty[1])));
+  if (ui.view === 'done' && !flat) kids.push(olderBlock());
   $('list').replaceChildren(...kids);
-  if (ui.flash) {
-    const el = document.querySelector(`.row[data-id="${ui.flash}"]`);
-    ui.flash = null;
-    if (el) { el.classList.add('is-new'); el.scrollIntoView({ block: 'nearest' }); }
-  }
 }
 
-function row(t, { showAccount, since, doneDates }) {
-  const acc = accountById(t.account);
+// One task as a row: on the Today screen, in the list, in a day of the calendar and in search
+// results. On a phone the details sit in one grey line under the title; where the rows are
+// wide enough they get columns of their own (see "rows" in css/app.css).
+// due: show the date (a day of the Today screen says it already). account: name the account.
+// last: show the latest update. since: say how long you have been waiting.
+function row(t, { due = true, account = true, last = false, since = false } = {}) {
+  const acc = account ? accountById(t.account) : null;
   const done = t.status === 'done';
-  const last = M.lastNote(t);
-  const notes = M.noteCount(t);
-  const files = M.taskFiles(t).length;
   const who = (t.assignee || '').trim();
-  // Small labels under the title. On a wide screen the status, priority, person, date and
-  // progress get columns of their own (see .thead); on a phone they all sit on one line.
-  const tags = [];
-  if (showAccount && acc) tags.push(h('span', { class: 'tag m-acc' }, h('i', { class: 'sw', style: { background: acc.color } }), acc.name));
-  if (doneDates && t.doneAt) tags.push(h('span', { class: 'tag m-done' }, icon('check', 14), `Done ${M.fmtDate(M.ymd(new Date(t.doneAt)))}`));
-  if (t.status === 'waiting') {
-    const name = (t.waitingOn || '').trim();
-    const days = t.statusAt ? Math.max(0, Math.floor((Date.now() - t.statusAt) / 86400000)) : 0;
-    const label = since ? (days ? `${days} ${days === 1 ? 'day' : 'days'}` : 'Since today') : (name ? `Waiting on ${name}` : 'Waiting');
-    tags.push(h('span', { class: 'tag m-wait' }, icon('clock', 14), label));
-  }
-  if (t.repeat && !done) tags.push(h('span', { class: 'tag m-rep', title: M.REPEATS[t.repeat] }, icon('repeat', 14), t.repeat === 'workday' ? 'Workdays' : t.repeat === 'weekly' ? 'Weekly' : 'Monthly'));
-  if (notes) tags.push(h('span', { class: 'tag m-notes', title: 'Updates' }, icon('note', 14), String(notes)));
-  if (files) tags.push(h('span', { class: 'tag m-files', title: 'Files' }, icon('clip', 14), String(files)));
-  const snippet = last ? (last.text || (last.files || []).map((f) => f.name).join(', ')).replace(/\s+/g, ' ') : '';
+  const waitOn = (t.waitingOn || '').trim();
+  const files = M.taskFiles(t).length;
+  const note = last ? M.lastNote(t) : null;
+  const span = (text, cls) => h('span', { class: cls || null, dir: 'auto' }, text);
+  // First what has a column of its own on a wide screen, then the rest.
+  const cols = [acc ? h('span', { class: 's-acc', dir: 'auto' }, swatch(acc.color), acc.name) : null, who ? span(who) : null, progressText(t) ? span(progressText(t), 'nw') : null].filter(Boolean);
+  const days = t.statusAt ? Math.max(0, Math.floor((Date.now() - t.statusAt) / 86400000)) : 0;
+  const rest = [
+    t.status === 'waiting' ? span(since ? (days ? `waiting ${plural(days, 'day')}` : 'waiting since today') : waitOn ? `waiting on ${waitOn}` : 'waiting') : null,
+    t.repeat && !done ? span(M.REPEATS[t.repeat].toLowerCase()) : null,
+    files ? span(plural(files, 'file'), 'nw') : null,
+  ].filter(Boolean);
+  const finished = done && t.doneAt ? M.fmtDate(M.ymd(new Date(t.doneAt)), { weekdayName: false }) : '';
+  const text = note ? (note.text || (note.files || []).map((f) => f.name).join(', ')).replace(/\s+/g, ' ') : '';
+  const late = !done && !!lateText(t.due);
   return h('div', { class: `row${ui.open === t.id ? ' is-open' : ''}${done ? ' is-done' : ''}`, dataset: { id: t.id } },
-    h('button', { type: 'button', class: 'ring-btn', 'aria-label': done ? `Mark not done: ${t.title}` : `Mark done: ${t.title}`, onclick: (e) => toggleDone(t.id, e.currentTarget.closest('.row')) }, ring(t.status)),
+    h('button', { type: 'button', class: 'tick', 'aria-label': done ? `Mark not done: ${t.title}` : `Mark done: ${t.title}`, onclick: (e) => toggleDone(t.id, e.currentTarget.closest('.row')) }, statusBox(t.status)),
     h('button', { type: 'button', class: 'row-main', onclick: () => openTask(t.id) },
-      h('span', { class: 'row-title', dir: 'auto' }, t.title || 'Untitled'),
-      h('span', { class: 'row-meta' },
-        tags.length ? h('span', { class: 'row-tags' }, tags) : null,
-        h('span', { class: 'c-status' }, statusPill(t)),
-        h('span', { class: 'c-prio' }, done ? null : prioChip(t, { all: true })),
-        h('span', { class: 'c-who' }, who ? [avatar(who), h('span', { class: 'who-n', dir: 'auto' }, who)] : [avatar('Me'), h('span', { class: 'who-n is-me' }, 'Me')]),
-        h('span', { class: 'c-due' }, dueBadge(t)),
-        h('span', { class: 'c-pg' }, progressBit(t))),
-      snippet ? h('span', { class: 'row-last', dir: 'auto' }, h('time', {}, M.ago(last.at)), snippet) : null));
+      h('span', { class: 'row-t' },
+        h('span', { class: 'row-title', dir: 'auto' }, t.title || 'Untitled'),
+        cols.length || rest.length ? h('span', { class: 'row-sub' }, cols.length ? h('span', { class: 's-cols' }, cols) : null, rest.length ? h('span', { class: 's-rest' }, rest) : null) : null,
+        text ? h('span', { class: 'row-last', dir: 'auto' }, h('time', {}, M.ago(note.at)), text) : null),
+      h('span', { class: 'c c-acc', dir: 'auto' }, acc ? [swatch(acc.color), h('span', {}, acc.name)] : null),
+      h('span', { class: 'row-flag' },
+        h('span', { class: 'c-due' }, done ? (due ? finished : null) : due || late ? dueMark(t) : null),
+        h('span', { class: 'c-pr' }, done ? null : prioMark(t))),
+      h('span', { class: 'c c-st' }, M.STATUS_LABEL[t.status]),
+      h('span', { class: 'c c-who', dir: 'auto' }, who || h('span', { class: 'is-me' }, 'Me')),
+      h('span', { class: 'c c-pg' }, progressMark(t))));
 }
 
 // A repeating task that is ticked before its date asks first. Its next copy lands where the
@@ -406,13 +489,13 @@ async function setStatusOf(id, status, { asked = false } = {}) {
     }),
   });
 }
-// Ticking a task off: the ring fills and pops and the title is struck through first, so you
-// see it happen before the task moves to Done. el: the row or card that was tapped.
+// Ticking a task off: the box turns green and the title is struck through first, so you see
+// it happen before the task moves to Done. el: the row or card that was tapped.
 const calm = () => window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 const finishing = new Set();
 function celebrate(el) {
-  const old = el.querySelector('.ring');
-  if (old) old.replaceWith(ring('done', Number(old.getAttribute('width')) || 22));
+  const old = el.querySelector('.sbox');
+  if (old) old.replaceWith(statusBox('done', Number(old.getAttribute('width')) || 22));
   el.classList.add('is-pop');
   try { if (navigator.vibrate) navigator.vibrate(12); } catch (e) { /* not allowed here */ }
 }
@@ -430,7 +513,8 @@ async function toggleDone(id, el) {
 }
 
 // On a phone, swipe a row right to finish it (or to reopen a finished one) and left to move
-// it to tomorrow, as in Things. The buttons on the row still do the same.
+// it to tomorrow. The buttons on the row still do the same. list: the element the rows are in,
+// at any depth (on the Today screen each day has its own group of rows).
 function swipeRows(list) {
   let s = null, swallowUntil = 0;
   const putBack = (row, bg) => {
@@ -444,7 +528,7 @@ function swipeRows(list) {
     const row = e.target.closest('.row[data-id]');
     // Not from the very edge of the screen, where the phone's own back gesture lives.
     if (!row || e.clientX < 24 || e.clientX > window.innerWidth - 24) return;
-    s = { row, id: row.dataset.id, x0: e.clientX, y0: e.clientY, pid: e.pointerId, on: false, dx: 0, armed: false, bg: null };
+    s = { row, host: row.parentElement, id: row.dataset.id, x0: e.clientX, y0: e.clientY, pid: e.pointerId, on: false, dx: 0, armed: false, bg: null };
   });
   list.addEventListener('pointermove', (e) => {
     if (!s || e.pointerId !== s.pid) return;
@@ -459,17 +543,17 @@ function swipeRows(list) {
       const mine = s;
       setTimeout(() => { if (s === mine) drop(); }, 8000);   // never hold the screen for long
       s.done = t.status === 'done';
-      const box = list.getBoundingClientRect(), r = s.row.getBoundingClientRect();
+      const box = s.host.getBoundingClientRect(), r = s.row.getBoundingClientRect();
       s.bg = h('div', { class: 'swipe-bg', 'aria-hidden': 'true', style: { top: `${r.top - box.top}px`, height: `${r.height}px` } },
         h('span', { class: 'sw-done' }, icon(s.done ? 'back' : 'check', 20), s.done ? 'Not done' : 'Done'),
         s.done ? null : h('span', { class: 'sw-later' }, 'Tomorrow', icon('calendar', 20)));
-      list.append(s.bg);
+      s.host.append(s.bg);
       s.row.classList.add('is-swiping');
     }
     if (!s.row.isConnected) { drop(); return; }
     let x = dx;
     if (s.done && x < 0) x /= 4;                      // nothing on the left for a finished task
-    const th = Math.min(110, list.clientWidth * 0.3);
+    const th = Math.min(110, s.host.clientWidth * 0.3);
     s.dx = x;
     s.row.style.transform = `translateX(${x}px)`;
     s.bg.classList.toggle('to-done', x > 0);
@@ -527,8 +611,8 @@ function setDates(id, patch) {
 
 /* ---------- adding and searching ---------- */
 
-// text: a reading from smart add (see smartReader), so the date, account, priority and
-// person written in the line are used. Without any of those, the screen decides as before.
+// read: a reading from smart add (see smartReader), so the date, account, priority and person
+// written in the line are used. Without a date, a task typed on the Today screen is for today.
 function addTask(read) {
   const title = (read.title || '').trim();
   if (!title) { if (read.found.length) toast('Add a name for the task as well.'); return false; }
@@ -536,8 +620,8 @@ function addTask(read) {
   if (ui.view === 'done') ui.view = 'all';
   const acct = ui.account && ui.account !== '__none' ? ui.account : (accountById(ui.lastAccount) ? ui.lastAccount : (accounts()[0] || {}).id || '');
   const props = { title, account: ui.account === '__none' ? '' : acct };
-  if (ui.view === 'today') props.due = M.today();
-  if (ui.view === 'waiting') props.status = 'waiting';
+  if (ui.nav === 'home') props.due = M.today();
+  if (ui.nav === 'list' && ui.view === 'waiting') props.status = 'waiting';
   for (const k of ['account', 'due', 'priority', 'assignee']) if (read[k] !== undefined) props[k] = read[k];
   let id = null;
   store.mutate((d, now) => { const t = M.newTask(props, now); d.tasks[t.id] = t; id = t.id; ui.flash = t.id; });
@@ -584,11 +668,11 @@ function olderBlock() {
     if (st && st.tasks) {
       if (!st.tasks.length) box.append(h('p', { class: 'muted pad' }, 'Nothing left in this month.'));
       for (const t of st.tasks) {
-        box.append(h('div', { class: 'row is-done', dataset: { id: t.id } },
-          h('span', { class: 'ring-btn' }, ring('done')),
+        box.append(h('div', { class: 'row is-done is-old', dataset: { id: t.id } },
+          h('span', { class: 'tick' }, statusBox('done')),
           h('button', { type: 'button', class: 'row-main', onclick: () => openArchived(m, t) },
-            h('span', { class: 'row-title', dir: 'auto' }, t.title),
-            h('span', { class: 'row-meta' }, h('span', {}, accountName(t.account)), h('span', {}, `Done ${M.fmtDate(M.ymd(new Date(t.doneAt || 0)))}`)))));
+            h('span', { class: 'row-t' }, h('span', { class: 'row-title', dir: 'auto' }, t.title),
+              h('span', { class: 'row-sub' }, h('span', { class: 's-rest' }, h('span', { dir: 'auto' }, accountName(t.account)), h('span', {}, `done ${M.fmtDate(M.ymd(new Date(t.doneAt || 0)))}`)))))));
       }
     }
   }
@@ -602,21 +686,34 @@ const field = (label, control, forId, action) => h('div', { class: 'field' }, ac
 // Three buttons: High, Medium, Low.
 function prioSeg(onPick) {
   const seg = h('div', { class: 'seg seg-3', role: 'radiogroup', 'aria-label': 'Priority' }, [[1, 'High'], [0, 'Medium'], [-1, 'Low']].map(([v, label]) =>
-    h('button', { type: 'button', role: 'radio', class: 'seg-b', dataset: { prio: String(v) }, onclick: () => onPick(v) }, v === 1 ? icon('flag', 15) : null, h('span', {}, label))));
+    h('button', { type: 'button', role: 'radio', class: 'seg-b', dataset: { prio: String(v) }, onclick: () => onPick(v) }, label)));
   const set = (v) => { for (const b of seg.children) { const on = Number(b.dataset.prio) === v; b.classList.toggle('is-on', on); b.setAttribute('aria-checked', on ? 'true' : 'false'); } };
   return { seg, set };
 }
 
-function quickDates() {
-  const t0 = M.today();
-  return [['Today', t0], ['Tomorrow', M.addDays(t0, 1)], [`Thu ${M.parseYmd(M.endOfWorkWeek(t0)).getDate()}`, M.endOfWorkWeek(t0)], [`Sun ${M.parseYmd(M.nextWeekStart(t0)).getDate()}`, M.nextWeekStart(t0)], ['No date', '']];
+// The due dates picked most, as buttons under a date box: today, tomorrow, the end of this work
+// week and the start of the next. A day that has a name already is not offered twice. No date
+// shows once there is a date to take away.
+function dueButtons(pick) {
+  const t0 = M.today(), day = (ymd) => M.parseYmd(ymd).getDate();
+  const thu = M.endOfWorkWeek(t0), sun = M.nextWeekStart(t0);
+  const all = [['Today', t0], ['Tomorrow', M.addDays(t0, 1)], [`Thu ${day(thu)}`, thu], [`Sun ${day(sun)}`, sun], ['No date', '']];
+  const btns = all.filter(([, v], i) => all.findIndex(([, x]) => x === v) === i).map(([label, v]) =>
+    h('button', { type: 'button', class: 'chip', dataset: { due: v }, onclick: () => pick(v) }, label));
+  const none = btns[btns.length - 1];
+  const set = (due) => {
+    for (const b of btns) b.classList.toggle('is-on', !!due && b.dataset.due === due);
+    if (!due && document.activeElement === none) btns[0].focus();
+    none.hidden = !due;
+  };
+  return { row: h('div', { class: 'quick', 'aria-label': 'Quick due dates' }, btns), set };
 }
 
 /* ---------- smart add: a date, #account, !priority and @person typed in the title ---------- */
 
-const SMART_ICON = { date: 'calendar', priority: 'flag' };
-const smartHintText = () => [h('b', {}, 'Tip: '), 'type ', h('b', {}, 'fri'), ', ', h('b', {}, 'tomorrow'), ' or ', h('b', {}, '25 dec'), ', ',
-  h('b', {}, '#'), 'account, ', h('b', {}, '!high'), ' or ', h('b', {}, '@'), 'name'];
+const SMART_ICON = { date: 'calendar', priority: 'flag', person: 'user' };
+const smartHintText = () => ['You can type ', h('b', {}, 'fri'), ', ', h('b', {}, 'tomorrow'), ' or ', h('b', {}, '25 dec'), ', ',
+  h('b', {}, '#'), 'account, ', h('b', {}, '!high'), ' and ', h('b', {}, '@'), 'name in the task itself.'];
 
 // Reads a title box as you type and shows what it found as chips under it. The cross on a
 // chip keeps those words in the title. onRead gets every new reading.
@@ -624,9 +721,8 @@ function smartReader(input, row, onRead, { hint = false } = {}) {
   const ignore = new Set();
   let last = { title: '', found: [] };
   const read = () => Q.parseQuickAdd(input.value, { accounts: accounts(), people: people(), today: M.today(), ignore: [...ignore] });
-  const chip = (f) => h('span', { class: `qa-chip is-${f.kind}${f.kind === 'priority' ? (f.value === 1 ? ' p-high' : f.value === -1 ? ' p-low' : ' p-med') : ''}` },
-    f.kind === 'account' ? h('i', { class: 'sw', style: { background: f.color || '#7F878D' } })
-      : f.kind === 'person' ? avatar(f.value || 'Me') : icon(SMART_ICON[f.kind], 15),
+  const chip = (f) => h('span', { class: `qa-chip is-${f.kind}` },
+    f.kind === 'account' ? swatch(f.color) : icon(SMART_ICON[f.kind], 15),
     h('span', { class: 'qa-l', dir: 'auto' }, f.kind === 'priority' ? `${f.label} priority` : f.kind === 'person' && !f.value ? 'Me' : f.label),
     h('button', { type: 'button', class: 'qa-x', title: `Keep "${f.text}" in the title`, 'aria-label': `Keep "${f.text}" in the title`,
       onmousedown: (e) => e.preventDefault(), onclick: () => { ignore.add(f.key); draw(); } }, icon('close', 13)));
@@ -667,9 +763,8 @@ function openNewTask(pre = {}) {
         : accountById(ui.lastAccount) ? ui.lastAccount : (accounts()[0] || {}).id || '';
   const due = h('input', { id: 'nt-due', type: 'date' });
   due.value = pre.due || '';
-  const mark = () => { for (const b of quickRow.children) b.classList.toggle('is-on', b.dataset.due === due.value); };
-  const quickRow = h('div', { class: 'quick', 'aria-label': 'Quick due dates' }, quickDates().map(([label, v]) =>
-    h('button', { type: 'button', class: 'chip', dataset: { due: v }, onclick: () => { due.value = v; mark(); byHand('date'); } }, label)));
+  const quick = dueButtons((v) => { due.value = v; mark(); byHand('date'); });
+  const mark = () => quick.set(due.value);
   let prio = pre.priority || 0;
   const pseg = prioSeg((v) => { prio = v; pseg.set(v); byHand('priority'); });
   const who = h('input', { id: 'nt-who', type: 'text', dir: 'auto', list: 'people-list', autocomplete: 'off', placeholder: 'Me' });
@@ -726,11 +821,11 @@ function openNewTask(pre = {}) {
   } },
     field('Task', title, 'nt-title', correctBtn(() => title, { kind: 'link' })), chips,
     h('p', { class: 'nt-tip' }, smartHintText()),
-    h('div', { class: 'fields' }, field('Account', accountBox(account, (aid) => (accountById(aid) || {}).color), 'nt-account'), field('Assigned to', personBox(who, { meWhenEmpty: true }), 'nt-who')),
-    field('Due', dateBox(due, { empty: 'No due date', tagOf: dueTag }), 'nt-due'), quickRow,
+    h('div', {}, field('Due', dateBox(due, { empty: 'No date', tagOf: dueTag }), 'nt-due'), quick.row),
     h('div', { class: 'field field-prio' }, h('span', { class: 'lbl' }, 'Priority'), pseg.seg),
+    h('div', { class: 'fields' }, field('Account', accountBox(account, (aid) => (accountById(aid) || {}).color), 'nt-account'), field('Assigned to', who, 'nt-who')),
     msg,
-    h('div', { class: 'btn-row' }, h('button', { type: 'button', class: 'btn', onclick: () => closeLayer() }, 'Cancel'), h('button', { type: 'submit', class: 'btn btn-red' }, 'Add task')));
+    h('div', { class: 'btn-row is-foot' }, h('button', { type: 'button', class: 'btn', onclick: () => closeLayer() }, 'Cancel'), h('button', { type: 'submit', class: 'btn btn-main' }, 'Add task')));
   pseg.set(prio);
   mark();
   $('people-list').replaceChildren(...people().map((n) => h('option', { value: n })));
@@ -934,34 +1029,42 @@ async function correctSubtasks(id, input) {
 
 /* ---------- the task page ---------- */
 
-function showDetail() {
+function showDetail(again) {
   const wasOpen = $('detail-col').classList.contains('is-open');
   $('detail-col').classList.add('is-open');
   $('app').classList.add('has-detail');
   document.body.classList.add('no-scroll');
-  if (!wasOpen) openLayer(hideDetail);
+  if (!wasOpen) openLayer(hideDetail, again);
 }
 function hideDetail() {
   if (D) flushFields();
   D = null; ui.open = null; ui.arch = null;
+  lastOpen.set('');
   $('detail-col').classList.remove('is-open');
   $('app').classList.remove('has-detail');
   document.body.classList.remove('no-scroll');
-  renderEmptyDetail();
+  $('detail-col').replaceChildren();
   renderView();
 }
-function renderEmptyDetail() {
-  $('detail-col').replaceChildren(h('div', { class: 'detail-empty' }, h('p', { class: 'empty-t' }, 'Pick a task'), h('p', {}, 'Its updates and files open here.')));
-}
 
-function openTask(id) {
+function openTask(id, again = false) {
   const t = S.data.tasks[id];
   if (!t || t.gone) return;
   if (D) flushFields();
   ui.open = id; ui.arch = null;
-  showDetail();          // shown first, so the title and notes can be sized to their text
+  lastOpen.set(id);
+  showDetail(again);     // shown first, so the title and notes can be sized to their text
   buildDetail(t);
   renderView();
+}
+
+// The bar on top of a task: back on a phone, a cross on a computer, where the task is a panel
+// beside the list. label: what stands in it. menu: what the three dots open.
+function detailTop(label, menu) {
+  const close = h('button', { type: 'button', class: 'icon-btn d-close', 'aria-label': wide() ? 'Close' : 'Back', onclick: () => closeLayer() }, icon(wide() ? 'close' : 'back', 22));
+  const more = menu ? h('button', { type: 'button', class: 'icon-btn d-more', 'aria-label': 'Task options', onclick: (e) => menu(e.currentTarget) }, icon('more', 22)) : null;
+  const name = h('span', { class: 'd-crumb' }, label);
+  return h('div', { class: 'd-top' }, wide() ? [name, more, close] : [close, name, more]);
 }
 
 function autosize(el) { el.style.height = 'auto'; el.style.height = `${el.scrollHeight + 2}px`; }
@@ -981,8 +1084,8 @@ function flushFields() {
 function buildDetail(t) {
   const id = t.id;
   const title = h('textarea', { class: 'd-title', rows: 1, dir: 'auto', 'aria-label': 'Task title', placeholder: 'Task title', enterkeyhint: 'done' });
-  const seg = h('div', { class: 'seg', role: 'radiogroup', 'aria-label': 'Status' }, M.STATUSES.map((s) =>
-    h('button', { type: 'button', role: 'radio', class: 'seg-b', dataset: { status: s }, onclick: () => changeStatus(s) }, ring(s, 18), h('span', {}, M.STATUS_LABEL[s]))));
+  const seg = h('div', { class: 'seg is-band', role: 'radiogroup', 'aria-label': 'Status' }, M.STATUSES.map((s) =>
+    h('button', { type: 'button', role: 'radio', class: 'seg-b', dataset: { status: s }, onclick: () => changeStatus(s) }, M.STATUS_LABEL[s])));
   const account = h('select', { id: 'f-account', onchange: () => { setF('account', account.value); ui.lastAccount = account.value; saveUi(); } });
   const due = h('input', { id: 'f-due', type: 'date', onchange: () => setF('due', due.value || '') });
   const start = h('input', { id: 'f-start', type: 'date', onchange: () => setF('start', start.value || '') });
@@ -991,13 +1094,14 @@ function buildDetail(t) {
   const repeat = h('select', { id: 'f-repeat', onchange: () => setF('repeat', repeat.value) }, Object.entries(M.REPEATS).map(([v, label]) => h('option', { value: v }, label)));
   const pseg = prioSeg((v) => setF('priority', v));
   const assignee = h('input', { id: 'f-assignee', type: 'text', dir: 'auto', list: 'people-list', autocomplete: 'off', placeholder: 'Me' });
-  const quickRow = h('div', { class: 'quick', 'aria-label': 'Quick due dates' }, quickDates().map(([label, v]) => h('button', { type: 'button', class: 'chip', dataset: { due: v }, onclick: () => setF('due', v) }, label)));
+  const quick = dueButtons((v) => setF('due', v));
+  // Progress: worked out from the subtasks, or set by hand with the slider when there are none.
   const progBar = h('i', {});
   const progText = h('b', {});
-  const progNote = h('p', { class: 'muted' });
   const range = h('input', { id: 'f-progress', type: 'range', min: '0', max: '100', step: '10', 'aria-label': 'Progress in percent' });
-  range.addEventListener('input', () => { progText.textContent = `${range.value}%`; progBar.style.width = `${range.value}%`; });
+  range.addEventListener('input', () => { progText.textContent = `${range.value}%`; });
   range.addEventListener('change', () => setProgress(id, Number(range.value)));
+  const progTrack = h('span', { class: 'prog-bar' }, progBar);
   const subsEl = h('div', { class: 'subs' });
   const subsCount = h('small', {});
   const subInput = h('input', { id: 'sub-input', type: 'text', dir: 'auto', maxlength: '200', placeholder: 'Add a subtask', 'aria-label': 'Add a subtask', enterkeyhint: 'done', autocomplete: 'off' });
@@ -1015,11 +1119,12 @@ function buildDetail(t) {
     store.mutate((d, now) => { const x = d.tasks[id]; if (x && !x.gone) M.addSub(x, v, now); });
     subInput.focus();
   } }, subInput, h('button', { type: 'submit', class: 'btn' }, 'Add'));
-  const notes = h('textarea', { id: 'f-notes', class: 'd-notes', rows: 2, dir: 'auto', placeholder: 'Background, contract clause, who asked' });
-  const comp = h('textarea', { class: 'comp-text', rows: 2, dir: 'auto', 'aria-label': 'New update', placeholder: 'Write an update: what happened, what is next' });
+  const notes = h('textarea', { id: 'f-notes', class: 'd-notes', rows: 1, dir: 'auto', placeholder: 'Background, contract clause, who asked' });
+  // The update box stays at the bottom of the screen, always in reach. Correct shows once there is text.
+  const comp = h('textarea', { class: 'comp-text', rows: 1, dir: 'auto', 'aria-label': 'New update', placeholder: 'Write an update' });
   const pendEl = h('div', { class: 'pending' });
-  const postBtn = h('button', { type: 'button', class: 'btn btn-main', onclick: postUpdate }, 'Add update');
-  const attachBtn = h('button', { type: 'button', class: 'btn btn-attach', 'aria-label': 'Attach a file', onclick: () => $('file-input').click() }, icon('clip', 18), h('span', {}, 'Attach'));
+  const postBtn = h('button', { type: 'button', class: 'btn btn-main', 'aria-label': 'Add update', onclick: postUpdate }, 'Add');
+  const attachBtn = h('button', { type: 'button', class: 'icon-btn btn-attach', 'aria-label': 'Attach a file', title: 'Attach a file', onclick: () => $('file-input').click() }, icon('clip', 22));
   const timeline = h('div', { class: 'timeline' });
   const count = h('small', {});
 
@@ -1038,53 +1143,62 @@ function buildDetail(t) {
   assignee.addEventListener('input', saveAssignee);
   assignee.addEventListener('change', () => saveAssignee.flush());
   assignee.addEventListener('blur', () => saveAssignee.flush());
-  comp.addEventListener('input', () => { autosize(comp); drafts.set(id, comp.value); });
+  const fixComp = correctBtn(() => comp, { kind: 'link', after: () => { sizeComp(); drafts.set(id, comp.value); } });
+  const compMore = h('div', { class: 'comp-more', hidden: true }, h('span', { class: 'note' }, touch() ? '' : `${MOD}+Enter adds it`), fixComp);
+  const sizeComp = () => { autosize(comp); compMore.hidden = !comp.value; };
+  comp.addEventListener('input', () => { sizeComp(); drafts.set(id, comp.value); });
   comp.addEventListener('keydown', (e) => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); postUpdate(); } });
   comp.addEventListener('paste', (e) => { const files = e.clipboardData && e.clipboardData.files; if (files && files.length) { e.preventDefault(); addPending(files); } });
-  // Correct: for the title, the notes and the update being written. Each one saves straight after a correction.
+  // Correct: for the title and the notes. Each one saves straight after a correction.
   const fixTitle = correctBtn(() => title, { kind: 'icon', label: 'Correct the title', after: () => { autosize(title); saveTitle.flush(); } });
   const fixNotes = correctBtn(() => notes, { kind: 'link', after: () => { autosize(notes); saveNotes.flush(); } });
-  const fixComp = correctBtn(() => comp, { after: () => { autosize(comp); drafts.set(id, comp.value); } });
 
-  const top = h('div', { class: 'detail-top' },
-    h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Back to the list', onclick: () => closeLayer() }, icon(wide() ? 'close' : 'back', 22)),
-    h('span', { class: 'detail-top-t' }),
-    h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Task options', onclick: (e) => taskMenu(e.currentTarget) }, icon('more', 22)));
+  const crumb = h('span', { dir: 'auto' });
+  const top = detailTop(crumb, taskMenu);
   const meta = h('p', { class: 'd-meta' });
-  // The boxes read like the rest of the app: dates in words, faces, account colours.
-  const colorOf = (aid) => (accountById(aid) || {}).color;
-  const dueBox = dateBox(due, { empty: 'No due date', tagOf: (v) => { const cur = S.data.tasks[id]; return cur && cur.status !== 'done' ? dueTag(v) : null; } });
+  // The boxes read like the rest of the app: dates in words, the account with its colour.
+  const dueBox = dateBox(due, { empty: 'No date', tagOf: (v) => { const cur = S.data.tasks[id], tag = dueTag(v); return cur && cur.status !== 'done' && tag && !['today', 'soon'].includes(tag.tone) ? tag : null; } });
   const startBox = dateBox(start, { empty: 'No start date' });
-  const prop = (ic, label, control, forId, extra, cls = '') => h('div', { class: `prop${cls}` },
-    h(forId ? 'label' : 'span', { class: 'prop-l', for: forId || null }, icon(ic, 16), h('span', {}, label)),
-    h('div', { class: 'prop-v' }, control, extra || null));
-  const body = h('div', { class: 'detail-scroll' },
-    h('div', { class: 'd-title-row' }, title, fixTitle), meta, seg,
-    h('div', { class: 'props' },
-      prop('flag', 'Priority', pseg.seg, null, null, ' is-stack'),
-      prop('list', 'Account', accountBox(account, colorOf), 'f-account'),
-      prop('user', 'Assigned to', personBox(assignee, { meWhenEmpty: true }), 'f-assignee'),
-      prop('play', 'Start', startBox, 'f-start', startNote),
-      prop('calendar', 'Due', dueBox, 'f-due', quickRow),
-      prop('repeat', 'Repeat', repeat, 'f-repeat'),
-      prop('clock', 'Waiting on', personBox(who), 'f-who')),
-    h('section', { class: 'prog' }, h('div', { class: 'sec-t' }, h('h2', {}, 'Progress'), progText), h('div', { class: 'prog-bar' }, progBar), range, progNote),
-    h('section', { class: 'subsec' }, h('div', { class: 'sec-t' }, h('h2', {}, 'Subtasks'), subsCount, fixSubs), subsEl, subForm),
-    h('div', { class: 'field field-notes' }, h('div', { class: 'field-top' }, h('label', { for: 'f-notes' }, 'Notes'), fixNotes), notes),
-    h('section', { class: 'updates' },
-      h('h2', {}, 'Updates', count),
-      h('div', { class: 'composer' }, comp, pendEl, h('div', { class: 'comp-row' }, h('div', { class: 'comp-left' }, attachBtn, fixComp), postBtn)),
-      timeline));
+  const prop = (label, control, forId, extra) => h('div', { class: 'prop' },
+    h(forId ? 'label' : 'span', { class: 'prop-l', for: forId || null }, label), h('div', { class: 'prop-v' }, control, extra || null));
+  // Three details that most tasks do not use. Each shows once it has a value; the rest wait behind one button.
+  const opts = [
+    { el: prop('Waiting on', who, 'f-who'), used: (x) => !!x.waitingOn || x.status === 'waiting' },
+    { el: prop('Start', startBox, 'f-start', startNote), used: (x) => !!x.start },
+    { el: prop('Repeat', repeat, 'f-repeat'), used: (x) => !!x.repeat },
+  ];
+  const moreBtn = h('button', { type: 'button', class: 'link-btn d-opts', id: 'f-more', onclick: () => { D.more = true; showOptions(S.data.tasks[id]); } }, 'Start date, repeat, waiting on');
+  const body = h('div', { class: 'd-scroll' },
+    h('div', { class: 'd-band' }, h('div', { class: 'd-title-row' }, title, fixTitle), meta, seg),
+    h('div', { class: 'd-body' },
+      h('div', { class: 'props' },
+        prop('Due', dueBox, 'f-due', quick.row),
+        prop('Priority', pseg.seg),
+        prop('Account', accountBox(account, (aid) => (accountById(aid) || {}).color), 'f-account'),
+        prop('Assigned to', assignee, 'f-assignee'),
+        prop('Progress', h('div', { class: 'prog' }, progTrack, range, progText)),
+        opts.map((o) => o.el), moreBtn),
+      h('section', { class: 'd-sec subsec' }, h('div', { class: 'd-sec-h' }, h('h2', {}, 'Subtasks'), subsCount, fixSubs), subsEl, subForm),
+      h('section', { class: 'd-sec field-notes' }, h('div', { class: 'd-sec-h' }, h('h2', {}, h('label', { for: 'f-notes' }, 'Notes')), fixNotes), notes),
+      h('section', { class: 'd-sec updates' }, h('div', { class: 'd-sec-h' }, h('h2', {}, 'Updates'), count), timeline)));
+  const composer = h('div', { class: 'composer' }, pendEl, h('div', { class: 'comp-row' }, attachBtn, comp, postBtn), compMore);
   const col = $('detail-col');
-  col.replaceChildren(top, body);
+  col.replaceChildren(top, body, composer);
   col.ondragover = (e) => { if (e.dataTransfer && [...e.dataTransfer.types].includes('Files')) { e.preventDefault(); col.classList.add('is-drop'); } };
   col.ondragleave = () => col.classList.remove('is-drop');
   col.ondrop = (e) => { col.classList.remove('is-drop'); if (e.dataTransfer && e.dataTransfer.files.length) { e.preventDefault(); addPending(e.dataTransfer.files); } };
 
-  D = { id, readOnly: false, crumb: top.querySelector('.detail-top-t'), meta, title, seg, account, due, dueBox, start, startNote, who, repeat, pseg, assignee, progBar, progText, progNote, range, subsEl, subsCount, saveAssignee, quickRow, notes, comp, pendEl, postBtn, attachBtn, timeline, count, pending: [], posting: false, editing: null, saveTitle, saveNotes, saveWho };
-  comp.value = drafts.get(id) || '';
+  D = { id, readOnly: false, crumb, meta, title, seg, account, due, dueBox, start, startNote, who, repeat, pseg, assignee, progBar, progTrack, progText, range, subsEl, subsCount, saveAssignee, quick, notes, comp, sizeComp, pendEl, postBtn, attachBtn, timeline, count, opts, moreBtn, more: false, pending: [], posting: false, editing: null, saveTitle, saveNotes, saveWho };
+  comp.value = drafts.get(id);
   refreshDetail(true);
   body.scrollTop = 0;
+}
+
+function showOptions(t) {
+  for (const o of D.opts) o.el.hidden = !(D.more || o.used(t));
+  const left = [['Start date', D.opts[1]], ['repeat', D.opts[2]], ['waiting on', D.opts[0]]].filter(([, o]) => o.el.hidden).map(([label]) => label);
+  D.moreBtn.hidden = !left.length;
+  if (left.length) { const s = left.join(', '); D.moreBtn.textContent = `Add ${s[0].toLowerCase()}${s.slice(1)}`; }
 }
 
 // Bring the open task page in line with the data, without touching a field you are typing in.
@@ -1093,9 +1207,8 @@ function refreshDetail(first) {
   const t = S.data.tasks[D.id];
   if (!t || t.gone) {
     const wasArchived = t && t.gone === 'archived';
-    $('detail-col').replaceChildren(
-      h('div', { class: 'detail-top' }, h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Back to the list', onclick: () => closeLayer() }, icon(wide() ? 'close' : 'back', 22)), h('span', { class: 'detail-top-t' }, 'Task')),
-      h('div', { class: 'detail-empty' }, h('p', { class: 'empty-t' }, wasArchived ? 'This task moved to older finished tasks.' : 'This task was deleted.'), h('p', {}, wasArchived ? 'Find it under Done, Show older finished tasks.' : 'It was removed on one of your devices.')));
+    $('detail-col').replaceChildren(detailTop('Task'),
+      h('div', { class: 'empty' }, h('p', { class: 'empty-t' }, wasArchived ? 'This task moved to older finished tasks.' : 'This task was deleted.'), h('p', {}, wasArchived ? 'Find it in the list under Done, Show older finished tasks.' : 'It was removed on one of your devices.')));
     D = null;
     return;
   }
@@ -1117,23 +1230,23 @@ function refreshDetail(first) {
     D.account.value = knownAccount(t);
   }
   for (const b of D.seg.children) { const on = b.dataset.status === t.status; b.classList.toggle('is-on', on); b.setAttribute('aria-checked', on ? 'true' : 'false'); }
-  const made = t.createdAt ? `Created ${M.fmtDate(M.ymd(new Date(t.createdAt)), { weekdayName: false })}` : '';
+  const made = t.createdAt ? `Added ${M.fmtDate(M.ymd(new Date(t.createdAt)), { weekdayName: false })}` : '';
   const ago = M.ago(M.activity(t));
-  D.meta.textContent = [made, `Last change ${ago === 'now' ? 'just now' : `${ago} ago`}`].filter(Boolean).join('  ·  ');
-  const acc = accountById(t.account);
-  D.crumb.replaceChildren(h('i', { class: 'sw', style: { background: acc ? acc.color : '#BEC4C9' } }), h('span', { dir: 'auto' }, acc ? acc.name : 'No account'));
+  D.meta.textContent = [made, `last change ${ago === 'now' ? 'just now' : `${ago} ago`}`].filter(Boolean).join(', ');
+  D.crumb.textContent = accountName(t.account);
   D.pseg.set(M.prioOf(t));
   const sc = M.subCount(t), pct = M.progressOf(t);
   D.progText.textContent = `${pct}%`;
   D.progBar.style.width = `${pct}%`;
   const manual = !sc.total && t.status !== 'done';
   D.range.hidden = !manual;
+  D.progTrack.hidden = manual;
   if (manual && D.range !== act) D.range.value = String(pct);
-  D.progNote.textContent = t.status === 'done' ? 'This task is finished.' : sc.total ? `${sc.done} of ${sc.total} subtasks done.` : 'Slide to set how far this task is, or add subtasks and tick them.';
+  showOptions(t);
   renderSubs(t);
-  for (const b of D.quickRow.children) b.classList.toggle('is-on', b.dataset.due === (t.due || '') && !!t.due);
+  D.quick.set(t.due || '');
   $('people-list').replaceChildren(...people().map((n) => h('option', { value: n })));
-  if (first) autosize(D.comp);
+  if (first) D.sizeComp();
   if (!D.editing) renderTimeline(t);
   if (first) renderPending();
 }
@@ -1179,11 +1292,10 @@ function renderSubs(t) {
   const id = t.id;
   const list = M.liveSubs(t);
   const sc = M.subCount(t);
-  D.subsCount.textContent = sc.total ? `${sc.done} of ${sc.total} done` : '';
+  D.subsCount.textContent = sc.total ? `${sc.done} of ${sc.total}` : '';
   const act = document.activeElement;
   if (act && act.tagName === 'INPUT' && D.subsEl.contains(act)) return;
   const hadFocus = act && D.subsEl.contains(act) ? (act.closest('.sub') || {}).dataset : null;
-  if (!list.length) { D.subsEl.replaceChildren(h('p', { class: 'muted' }, 'Break the task into small steps. Ticking them fills the progress bar.')); return; }
   D.subsEl.replaceChildren(...list.map((x) => {
     const text = h('input', { type: 'text', dir: 'auto', class: 'sub-t', maxlength: '200', 'aria-label': 'Subtask' });
     text.value = x.text;
@@ -1194,9 +1306,9 @@ function renderSubs(t) {
     });
     text.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); text.blur(); } });
     return h('div', { class: `sub${x.done ? ' is-done' : ''}`, dataset: { sub: x.id } },
-      h('button', { type: 'button', class: 'sub-tick', role: 'checkbox', 'aria-checked': x.done ? 'true' : 'false', 'aria-label': `${x.done ? 'Untick' : 'Tick'}: ${x.text}`, onclick: () => tickSub(id, x.id, !x.done) }, x.done ? icon('check', 16) : null),
+      h('button', { type: 'button', class: 'sub-tick', role: 'checkbox', 'aria-checked': x.done ? 'true' : 'false', 'aria-label': `${x.done ? 'Untick' : 'Tick'}: ${x.text}`, onclick: () => tickSub(id, x.id, !x.done) }, statusBox(x.done ? 'done' : 'todo', 20)),
       text,
-      h('button', { type: 'button', class: 'icon-btn is-sm', 'aria-label': `Remove subtask: ${x.text}`, onclick: () => store.mutate((d, now) => { const y = d.tasks[id]; if (y && !y.gone) M.removeSub(y, x.id, now); }) }, icon('close', 16)));
+      h('button', { type: 'button', class: 'icon-btn', 'aria-label': `Remove subtask: ${x.text}`, onclick: () => store.mutate((d, now) => { const y = d.tasks[id]; if (y && !y.gone) M.removeSub(y, x.id, now); }) }, icon('close', 16)));
   }));
   if (hadFocus && hadFocus.sub) { const again = D.subsEl.querySelector(`.sub[data-sub="${hadFocus.sub}"] .sub-tick`); if (again) again.focus({ preventScroll: true }); }
 }
@@ -1207,22 +1319,19 @@ function renderTimeline(t) {
   const ups = M.liveUpdates(t);
   const notes = ups.filter((u) => u.kind !== 'status').length;
   D.count.textContent = notes ? String(notes) : '';
-  if (!ups.length) { D.timeline.replaceChildren(h('p', { class: 'muted' }, 'No updates yet. Write the first one above.')); return; }
+  if (!ups.length) { D.timeline.replaceChildren(h('p', { class: 'note' }, 'No updates yet. Write the first one in the box below.')); return; }
   D.timeline.replaceChildren(...ups.map((u) => entry(t, u, false)));
 }
 
-// One entry in a task's history: a note with its files, or a change of status.
-// They hang on one thread, newest first, the way the big task apps show activity.
+// One entry in a task's history, newest first: an update with its files, or a change of status.
 function entry(t, u, readOnly) {
-  if (u.kind === 'status') return h('div', { class: 'tl tl-status' }, h('span', { class: 'tl-ic' }, ring(u.text, 16)), h('span', {}, M.statusLine(u)), h('time', {}, M.fmtStamp(u.at)));
+  if (u.kind === 'status') return h('div', { class: 'tl tl-status' }, statusBox(u.text, 16), h('span', {}, M.statusLine(u)), h('time', {}, M.fmtStamp(u.at)));
   const files = u.files || [];
   return h('article', { class: 'tl', dataset: { update: u.id } },
-    h('span', { class: 'tl-ic' }, avatar('Me')),
-    h('div', { class: 'tl-body' },
-      h('div', { class: 'tl-head' }, h('span', { class: 'tl-who' }, h('b', {}, OWNER), h('time', {}, M.fmtStamp(u.at), u.edited ? ' (edited)' : '')),
-        readOnly ? null : h('button', { type: 'button', class: 'icon-btn is-sm', 'aria-label': 'Update options', onclick: (e) => updateMenu(e.currentTarget, t.id, u.id) }, icon('more', 18))),
-      u.text ? h('p', { class: 'tl-text', dir: 'auto' }, linkify(u.text)) : null,
-      files.length ? h('div', { class: 'files' }, files.map((f) => fileChip(f))) : null));
+    h('div', { class: 'tl-head' }, h('time', {}, M.fmtStamp(u.at), u.edited ? ' (edited)' : ''),
+      readOnly ? null : h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Update options', onclick: (e) => updateMenu(e.currentTarget, t.id, u.id) }, icon('more', 18))),
+    u.text ? h('p', { class: 'tl-text', dir: 'auto' }, linkify(u.text)) : null,
+    files.length ? h('div', { class: 'files' }, files.map((f) => fileChip(f))) : null);
 }
 
 function fileKind(f) {
@@ -1250,11 +1359,11 @@ function renderPending() {
   if (!D || D.readOnly) return;
   D.pendEl.replaceChildren(...D.pending.map((p, i) => h('div', { class: `pend is-${p.state}` },
     icon('file', 16), h('span', { class: 'file-n', dir: 'auto' }, p.file.name || 'Pasted image'), h('small', {}, p.state === 'up' ? `${Math.round(p.progress * 100)}%` : p.state === 'done' ? 'Sent' : M.fmtSize(p.file.size)),
-    D.posting ? null : h('button', { type: 'button', class: 'icon-btn is-sm', 'aria-label': `Remove ${p.file.name}`, onclick: () => { D.pending.splice(i, 1); renderPending(); } }, icon('close', 16)),
+    D.posting ? null : h('button', { type: 'button', class: 'icon-btn', 'aria-label': `Remove ${p.file.name}`, onclick: () => { D.pending.splice(i, 1); renderPending(); } }, icon('close', 16)),
     h('i', { class: 'bar-fill', style: { width: `${Math.round((p.state === 'done' ? 1 : p.progress) * 100)}%` } }))));
   D.postBtn.disabled = D.posting;
   D.attachBtn.disabled = D.posting;
-  D.postBtn.textContent = D.posting ? 'Sending' : 'Add update';
+  D.postBtn.textContent = D.posting ? 'Sending' : 'Add';
 }
 
 async function postUpdate() {
@@ -1277,10 +1386,15 @@ async function postUpdate() {
       if (D === me) renderPending();
     }
     store.mutate((d, now) => { const x = d.tasks[id]; if (x && !x.gone) M.addUpdate(x, { text, files: pend.map((p) => p.rec) }, now); });
-    drafts.delete(id);
+    drafts.set(id, '');
     me.pending = [];
     me.comp.value = '';
-    if (D === me) autosize(me.comp);
+    // Show it where it went: on top of the updates, which can be further down the page.
+    if (D === me) {
+      me.sizeComp();
+      const el = me.timeline.querySelector('.tl');
+      if (el) { el.classList.add('is-new'); el.scrollIntoView({ block: 'nearest', behavior: calm() ? 'auto' : 'smooth' }); }
+    }
   } catch (e) {
     for (const p of pend) if (p.state === 'up') p.state = 'wait';
     toast(e.message || 'The file could not be sent. Try again.', { tone: 'bad', ms: 8000 });
@@ -1318,8 +1432,8 @@ function editUpdate(taskId, updateId) {
     else refreshDetail();
   };
   ta.addEventListener('input', () => autosize(ta));
-  const box = h('div', { class: 'tl-edit' }, ta, h('div', { class: 'comp-row' },
-    h('div', { class: 'comp-left' }, h('button', { type: 'button', class: 'btn', onclick: () => finish(false) }, 'Cancel'), correctBtn(() => ta, { after: () => autosize(ta) })),
+  const box = h('div', { class: 'tl-edit' }, ta, h('div', { class: 'btn-row' }, correctBtn(() => ta, { kind: 'link', after: () => autosize(ta) }),
+    h('button', { type: 'button', class: 'btn', onclick: () => finish(false) }, 'Cancel'),
     h('button', { type: 'button', class: 'btn btn-main', onclick: () => finish(true) }, 'Save')));
   const old = art.querySelector('.tl-text');
   if (old) old.replaceWith(box); else art.querySelector('.tl-head').after(box);
@@ -1384,22 +1498,20 @@ async function openFile(f) {
 function openArchived(month, t) {
   if (D) flushFields();
   ui.open = null; ui.arch = { month, id: t.id };
-  const top = h('div', { class: 'detail-top' },
-    h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Back to the list', onclick: () => closeLayer() }, icon(wide() ? 'close' : 'back', 22)),
-    h('span', { class: 'detail-top-t' }, `Finished in ${M.fmtMonth(month)}`));
+  const top = detailTop(`Finished in ${M.fmtMonth(month)}`);
   const act = async (fn, msg) => {
     try { await fn(); delete ui.older.open[month]; closeLayer(); toast(msg); renderList(); }
     catch (e) { toast(e.message || 'That did not work. Try again.', { tone: 'bad' }); }
   };
   const meta = [accountName(t.account), `Done ${M.fmtDate(M.ymd(new Date(t.doneAt || 0)))}`];
-  const body = h('div', { class: 'detail-scroll' },
-    h('h2', { class: 'd-title is-static', dir: 'auto' }, t.title),
-    h('p', { class: 'muted' }, meta.join(', ')),
+  const body = h('div', { class: 'd-scroll' },
+    h('div', { class: 'd-band' }, h('h2', { class: 'd-title is-static', dir: 'auto' }, t.title), h('p', { class: 'd-meta' }, meta.join(', '))),
+    h('div', { class: 'd-body' },
     t.notes ? h('p', { class: 'tl-text', dir: 'auto' }, linkify(t.notes)) : null,
     h('div', { class: 'btn-row is-left' },
       h('button', { type: 'button', class: 'btn btn-main', onclick: () => act(() => store.restoreArchived(month, t.id), 'Moved back to your open tasks') }, 'Move back to To do'),
       h('button', { type: 'button', class: 'btn btn-danger', onclick: async () => { if (await ask({ title: 'Delete this task for good?', text: 'The task, its updates and its files are removed.', ok: 'Delete', danger: true })) act(() => store.deleteArchived(month, t.id), 'Task deleted'); } }, 'Delete')),
-    h('section', { class: 'updates' }, h('h2', {}, 'Updates'), h('div', { class: 'timeline' }, M.liveUpdates(t).map((u) => entry(t, u, true)))));
+    h('section', { class: 'd-sec updates' }, h('div', { class: 'd-sec-h' }, h('h2', {}, 'Updates')), h('div', { class: 'timeline' }, M.liveUpdates(t).map((u) => entry(t, u, true))))));
   $('detail-col').replaceChildren(top, body);
   D = { id: t.id, readOnly: true };
   showDetail();
@@ -1408,20 +1520,27 @@ function openArchived(month, t) {
 /* ---------- menu, accounts, exports ---------- */
 
 function openMenu() {
-  const item = (ic, label, hint, run) => h('button', { type: 'button', class: 'menu-row', onclick: () => { closeLayer(); setTimeout(run, 60); } }, icon(ic, 20), h('span', {}, h('b', {}, label), h('small', {}, hint)), icon('right', 16));
+  const item = (label, hint, run) => h('button', { type: 'button', class: 'menu-row', onclick: () => { closeLayer(); setTimeout(run, 60); } }, h('span', {}, h('b', {}, label), h('small', {}, hint)), icon('right', 16));
+  const group = (title, ...rows) => h('section', { class: 'menu-sec' }, h('h3', {}, title), rows);
+  const on = store.connected();
+  const n = myWords().length;
   const body = h('div', { class: 'menu-list' },
-    item('list', 'Accounts', 'Rename, add or reorder your accounts', openAccounts),
-    item('bell', 'Reminders', remind.isOn() ? `On for this ${store.device()}` : 'A notification when tasks are due or late', openReminders),
-    item('copy', 'Copy week summary', 'Done, in progress, waiting and overdue, by account', copyWeek),
-    item('grid', 'Appearance', `${LOOKS[lookNow()][0]} now. Choose light, dark or automatic`, openAppearance),
-    item('spell', 'My words', myWords().length ? `${myWords().length} ${myWords().length === 1 ? 'word' : 'words'} Correct leaves as you typed` : 'Names and terms Correct should leave as you typed', openMyWords),
-    touch() ? null : item('search', 'Command menu', `${MOD}+K: jump to any task, screen or action`, openCommandMenu),
-    item('download', 'Export to Excel', 'All tasks as a .csv file that Excel opens', exportCsv),
-    item('download', 'Download a backup', 'Everything as one .json file', () => saveBlob(new Blob([store.backupText()], { type: 'application/json' }), `my-tasks-backup-${M.today()}.json`)),
-    store.connected() ? item('phone', 'Connect another device', 'Show a code or link for your phone or laptop', openDeviceSheet) : null,
-    item('sync', store.connected() ? 'Sync and connection' : 'Connect GitHub', store.connected() ? S.cfg.repo : 'Sync between devices and attach files', store.connected() ? openSyncSheet : () => openSetup()),
-    item('note', 'How it works', 'A one-minute guide', openHelp),
-    h('p', { class: 'menu-ver' }, 'My Tasks 4.6', h('br'), 'Created by ', h('b', {}, 'Ahmed Alwan')));
+    group('Reports',
+      item('Copy week summary', 'Done, in progress, waiting and late, by account. Paste it into an email', copyWeek),
+      item('Export to Excel', 'All tasks as a .csv file that Excel opens', exportCsv)),
+    group('Settings',
+      item('Accounts', 'Rename, add or reorder your accounts', openAccounts),
+      item('Reminders', remind.isOn() ? `On for this ${store.device()}` : 'A notification when tasks are due or late', openReminders),
+      item('Appearance', `${LOOKS[lookNow()][0]} now. Choose light, dark or automatic`, openAppearance),
+      item('My words', n ? `${n} ${n === 1 ? 'word' : 'words'} Correct leaves as you typed` : 'Names and terms Correct should leave as you typed', openMyWords)),
+    group('Devices and data',
+      on ? item('Connect another device', 'Show a code or link for your phone or laptop', openDeviceSheet) : null,
+      item(on ? 'Sync and connection' : 'Connect GitHub', on ? S.cfg.repo : 'Sync between devices and attach files', on ? openSyncSheet : () => openSetup()),
+      item('Download a backup', 'Everything as one .json file', () => saveBlob(new Blob([store.backupText()], { type: 'application/json' }), `my-tasks-backup-${M.today()}.json`))),
+    group('Help',
+      item('How it works', 'A one-minute guide', openHelp),
+      touch() ? null : item('Command menu', `${MOD}+K: jump to any task, screen or action`, openCommandMenu)),
+    h('p', { class: 'menu-ver' }, `My Tasks ${VERSION}. Created by `, h('b', {}, OWNER), '.'));
   openSheet({ title: 'Menu', body });
 }
 
@@ -1460,7 +1579,7 @@ function openMyWords() {
 
 /* ---------- appearance: light, dark or automatic ---------- */
 
-const LOOKS = { light: ['Light', 'White cards on a light grey page'], dark: ['Dark', 'Dark grey cards on a black page, easier on the eyes at night'], auto: ['Automatic', 'Light or dark, the same as this device, and it changes with it'] };
+const LOOKS = { light: ['Light', 'A white page'], dark: ['Dark', 'A dark grey page, easier on the eyes at night'], auto: ['Automatic', 'The same as this device, and it changes with it'] };
 const lookNow = () => (window.myTheme ? window.myTheme.get() : 'light');
 function setLook(v) {
   if (!window.myTheme) return;
@@ -1512,16 +1631,15 @@ function commands(q) {
     { label: 'How it works', ic: 'note', keys: 'help guide keyboard shortcuts', run: openHelp },
   ]);
   const screens = keep([
-    { label: 'Dashboard', ic: 'dash', kbd: '1', keys: 'go home', run: () => go('home') },
+    { label: 'Today', ic: 'calendar', kbd: '1', keys: 'go home dashboard due late overdue', run: () => go('home') },
     { label: 'Board', ic: 'board', kbd: '2', keys: 'go columns kanban', run: () => go('board') },
     { label: 'Calendar', ic: 'calendar', kbd: '3', keys: 'go month week', run: () => { if (ui.cal.mode === 'timeline') { ui.cal.mode = 'month'; saveUi(); } go('calendar'); } },
     { label: 'Timeline', ic: 'calendar', keys: 'go gantt', run: () => { ui.cal.mode = 'timeline'; saveUi(); go('calendar'); } },
     { label: 'List', ic: 'list', kbd: '4', keys: 'go tasks', run: () => go('list') },
-    { label: 'Due today and late', ic: 'alert', keys: 'go today overdue', run: () => goList('today') },
     { label: 'Waiting on others', ic: 'pause', keys: 'go waiting', run: () => goList('waiting') },
     { label: 'Finished tasks', ic: 'check', keys: 'go done', run: () => goList('done') },
   ]);
-  const accts = keep(accounts().map((a) => ({ label: a.name, lead: h('i', { class: 'sw', style: { background: a.color } }), hint: 'Show only this account', keys: 'account filter', run: () => filterAccount(a.id) })));
+  const accts = keep(accounts().map((a) => ({ label: a.name, lead: swatch(a.color), hint: 'Show only this account', keys: 'account filter', run: () => filterAccount(a.id) })));
   if (!words.length) return [{ title: 'Actions', items: actions }, { title: 'Go to', items: screens }, { title: 'Accounts', items: accts }];
   // Tasks: names that hold every word typed, open ones first, then the closest match.
   // A match in the name ranks above a match on the account or the person only.
@@ -1530,7 +1648,7 @@ function commands(q) {
   const found = allTasks().filter((t) => hit(`${t.title} ${accountName(t.account)} ${t.assignee || ''}`))
     .sort((a, b) => rank(b) - rank(a) || (a.status === 'done') - (b.status === 'done') || M.cmpOpen(a, b))
     .slice(0, 8)
-    .map((t) => ({ label: t.title || 'Untitled', lead: ring(t.status, 18), hint: [accountName(t.account), t.due ? M.fmtDate(t.due, { weekdayName: false }) : ''].filter(Boolean).join(', '), run: () => openTask(t.id) }));
+    .map((t) => ({ label: t.title || 'Untitled', lead: statusBox(t.status, 18), hint: [accountName(t.account), t.due ? M.fmtDate(t.due, { weekdayName: false }) : ''].filter(Boolean).join(', '), run: () => openTask(t.id) }));
   const read = Q.parseQuickAdd(q, { accounts: accounts(), people: people(), today: M.today() });
   const add = read.title ? [{ label: `Add task: ${read.title}`, ic: 'plus', hint: read.found.length ? smartSummary(read) : '', run: () => addFromMenu(read) }] : [];
   return [{ title: 'Tasks', items: found }, { title: 'Actions', items: actions }, { title: 'Go to', items: screens }, { title: 'Accounts', items: accts }, { title: 'New', items: add }];
@@ -1591,9 +1709,10 @@ function openSetup(prefill) {
       await store.connect(repo.value, token.value);
       closeLayer();
       toast('Connected. Your tasks now sync through GitHub.');
+      brand.refresh(true);
     } catch (err) { msg.textContent = err.message || 'That did not work. Check the repo name and the token.'; go.disabled = false; go.textContent = 'Connect'; }
   } },
-    h('div', { class: 'brand-card' }, logoMark(44), h('div', {}, h('b', {}, 'My Tasks'), h('small', {}, 'Created by Ahmed Alwan'))),
+    h('p', { class: 'setup-by' }, h('b', {}, 'My Tasks'), `, created by ${OWNER}`),
     h('p', {}, 'Your tasks and files are kept in a private GitHub repo of yours. Each device needs a token, which is a key that lets it read and save there.'),
     h('ol', { class: 'steps' },
       h('li', {}, h('b', {}, 'Create the token.'), ' The button opens GitHub with the form filled in.', h('div', { class: 'step-act' }, link)),
@@ -1615,7 +1734,7 @@ async function handleSetupLink() {
   if (S.cfg && S.cfg.repo === p.repo && S.cfg.token === p.token) return;
   const yes = await ask({ title: 'Connect this device?', text: `This link connects this device to ${p.repo}. Go on only if you made the link yourself on your other device.`, ok: 'Connect' });
   if (!yes) return;
-  try { await store.connect(p.repo, p.token); toast('Connected. Your tasks are loading.'); }
+  try { await store.connect(p.repo, p.token); toast('Connected. Your tasks are loading.'); brand.refresh(true); }
   catch (e) { toast(e.message || 'The link did not work.', { tone: 'bad', ms: 8000 }); openSetup({ repo: p.repo }); }
 }
 
@@ -1650,6 +1769,9 @@ function openSyncSheet() {
         if (!(await ask({ title: 'Disconnect this device?', text: 'The token and the copy of your tasks are removed from this browser, and reminders stop on this device. Everything stays on GitHub and on your other devices.', ok: 'Disconnect', danger: true }))) return;
         try { await remind.turnOff(); } catch (e) { /* the device is disconnected all the same */ }
         fix.forgetAll();
+        brand.forget();
+        try { localStorage.removeItem(DRAFTS); } catch (e) { /* private mode */ }
+        lastOpen.set('');
         store.disconnect(true);
       } }, 'Disconnect this device') : null));
   openSheet({ title: 'Sync and connection', body });
@@ -1712,39 +1834,26 @@ function openHelp() {
   const li = (b, t) => h('li', {}, h('b', {}, b), ' ', t);
   openSheet({ title: 'How it works', wide: true, body: h('div', { class: 'help' },
     h('ul', {},
-      li('Add.', 'Press the red plus (New task on a computer). Give the task a name, an account, a due date, a priority and a person.'),
-      li('Smart add.', 'Type the details in the name and they fill themselves in: a date such as fri, tomorrow, next week or 25 dec, #account, !high or !low, and @name. Chips under the box show what was understood; the cross on a chip keeps those words in the name.'),
-      li('Dashboard.', 'Shows what is late and what is due today, with charts of your open tasks by status, account and person. Tap a number or a bar to see those tasks.'),
+      li('Add a task.', 'Press + (New task on a computer). Give it a name, a due date, a priority, an account and a person.'),
+      li('Type the details in the name.', 'A date such as fri, tomorrow, next week or 25 dec, #account, !high or !low, and @name fill themselves in. Labels under the box show what was understood; the cross on one keeps those words in the name.'),
+      li('Today.', 'Late tasks first, then each day with what is due on it. The chart on top shows how many tasks are due on each day: press a day to go to it. The summary shows your open tasks by status, account and person, and what was added and finished each week.'),
       li('Board.', 'Four columns: To do, In progress, Waiting, Done. Use the three dots on a card to move it. On a computer you can also drag the card.'),
       li('Calendar.', 'Month or week. Tap a day to see what is due and to add a task for it. On a computer, drag a task to another day to change its date.'),
-      li('Timeline.', 'Calendar, Timeline shows tasks as bars from their start date to their due date, with today in red. Zoom to days, weeks, months or Fit; group by account, person or status; tap a group to fold it, or its + to add a task to it. Finished shows completed tasks too.'),
-      li('Plan on the timeline.', 'On a computer, drag a bar to move it, or drag its ends to change the dates. On a phone, press and hold a bar until it lifts, then slide it. Tasks with no dates sit under No dates yet: click (or tap) a day on a task\'s row to give it that due date, or on a computer drag across days for a start and a due date.'),
-      li('List.', 'Today, All, Waiting and Done. Type in the box at the top for a quick task. In All, group the tasks by account, status, priority or due date, and tap a group heading to fold it away.'),
-      li('Task page.', 'Tap a task to open it. Add subtasks and tick them, and the progress bar fills by itself. Write updates and attach emails, Word files, PDFs or photos up to 25 MB each.'),
-      li('Finish.', 'Tap the circle. A repeating task then adds its next copy, and asks first if you tick a copy before its date.'),
-      li('Swipe.', 'On a phone, swipe a task in the list to the right to finish it, or to the left to move it to tomorrow. Each one can be undone.'),
-      li('Correct.', 'Press Correct beside a title, the notes, the subtasks or an update to fix spelling and grammar. Every change is marked: tap one to pick another word, keep yours, or Always keep a name or term. The spelling is also checked with a word list on your device, which catches badly mangled words and works offline.'),
+      li('Timeline.', 'Calendar, Timeline shows tasks as bars from their start date to their due date. Zoom to days, weeks, months or Fit; group by account, person or status; tap a group to fold it, or its + to add a task to it.'),
+      li('Plan on the timeline.', 'On a computer, drag a bar to move it, or drag its ends to change the dates. On a phone, press and hold a bar until it lifts, then slide it. Tasks with no dates sit under No dates yet: click (or tap) a day on a task\'s row to give it that due date.'),
+      li('List.', 'Every task: open, waiting or done. Group the open ones by account, status, priority or due date, and tap a group heading to fold it away.'),
+      li('One account.', 'Pick an account under the dark band (at its top right on a phone) and every screen shows only that account.'),
+      li('Task page.', 'Tap a task to open it. The box at the bottom adds an update, with emails, Word files, PDFs or photos up to 25 MB each. Subtasks fill the progress by themselves.'),
+      li('Finish.', 'Tick the box beside the task. A repeating task then adds its next copy, and asks first if you tick a copy before its date.'),
+      li('Swipe.', 'On a phone, swipe a task to the right to finish it, or to the left to move it to tomorrow. Each one can be undone.'),
+      li('Correct.', 'Fixes spelling and grammar in the title, the notes, the subtasks or an update. Every change is marked: tap one to pick another word, keep yours, or Always keep a name or term. The spelling is also checked with a word list on your device, which catches badly mangled words and works offline.'),
       li('Reminders.', 'Menu, Reminders turns on a morning notification on this device with what is due today and what is late. Turn it on once on each device.'),
       li('Report.', 'Menu, Copy week summary gives a text you can paste into an email. Export to Excel gives every task.'),
       li('Keyboard.', `On a computer, ${MOD}+K opens the command menu: type part of a task's name, a screen or an action and press Enter. N adds a task, / searches, 1 to 4 switch screens.`),
-      li('Appearance.', 'Menu, Appearance: light, dark, or the same as your phone or computer.'),
       li('Sync.', 'Changes save to your private GitHub repo and show on your other devices within about 15 seconds. Without a connection they wait on the device and go up later.'),
       li('Older tasks.', 'Tasks finished more than 30 days ago move to List, Done, Show older finished tasks.'),
       li('Home Screen.', 'On the phone, use the browser menu to add this page to the Home Screen. It then opens like an app.')),
-    h('p', { class: 'help-by' }, 'My Tasks 4.6, created by ', h('b', {}, 'Ahmed Alwan'), '.')) });
-}
-
-/* ---------- the app's mark ---------- */
-
-function logoMark(size) {
-  const NS = 'http://www.w3.org/2000/svg';
-  const svg = document.createElementNS(NS, 'svg');
-  for (const [k, v] of Object.entries({ viewBox: '0 0 512 512', width: size, height: size, class: 'logo', 'aria-hidden': 'true' })) svg.setAttribute(k, String(v));
-  const add = (tag, attrs) => { const e = document.createElementNS(NS, tag); for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, String(v)); svg.append(e); };
-  add('rect', { width: 512, height: 512, rx: 112, fill: '#CC0000' });
-  add('circle', { cx: 256, cy: 256, r: 132, fill: 'none', stroke: '#FFFFFF', 'stroke-width': 34 });
-  add('path', { d: 'M196 262l44 44 82-92', fill: 'none', stroke: '#FFFFFF', 'stroke-width': 36, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' });
-  return svg;
+    h('p', { class: 'help-by' }, `My Tasks ${VERSION}, created by `, h('b', {}, OWNER), '.')) });
 }
 
 /* ---------- drawing everything ---------- */
@@ -1754,7 +1863,7 @@ function logoMark(size) {
 let holdDraw = false, drawWanted = false;
 function renderAll() {
   if (holdDraw) { drawWanted = true; return; }
-  renderHeader(); renderBanner(); renderNav(); renderChips(); renderView(); refreshDetail();
+  renderSync(); renderNav(); renderBand(); renderAccounts(); renderBanner(); renderView(); refreshDetail();
 }
 function releaseDraw() {
   holdDraw = false;
@@ -1774,9 +1883,11 @@ function wire() {
   $('search-input').addEventListener('input', debounce(() => setQuery($('search-input').value), 150));
   $('fab').addEventListener('click', () => openNewTask({}));
   swipeRows($('list'));
+  swipeRows($('agenda'));
   $('side-new').addEventListener('click', () => openNewTask({}));
   $('menu-btn').addEventListener('click', openMenu);
-  $('me-card').addEventListener('click', openMenu);
+  $('acct-pick').addEventListener('click', openAccountPick);
+  $('brand').addEventListener('click', () => go('home'));
   $('sync-btn').addEventListener('click', () => (store.connected() ? openSyncSheet() : openSetup()));
   $('file-input').addEventListener('change', (e) => { addPending(e.target.files); e.target.value = ''; });
   document.addEventListener('keydown', (e) => {
@@ -1788,35 +1899,76 @@ function wire() {
     if (/^[1-4]$/.test(e.key)) { e.preventDefault(); go(NAVS[Number(e.key) - 1][0]); }
     if (e.key === '/') { e.preventDefault(); openSearch(); }
   });
-  // A new day: redraw so Today and Overdue are right.
+  // A window that becomes wide or narrow changes between the computer and the phone layout.
+  // An open task is drawn again for it, with the update and the files you were adding.
+  WIDE.addEventListener('change', () => {
+    renderAll();
+    const t = D && !D.readOnly && !D.posting ? S.data.tasks[D.id] : null;
+    if (!t || t.gone) return;
+    const { pending, more } = D;
+    flushFields();
+    buildDetail(t);
+    Object.assign(D, { pending, more });
+    renderPending(); showOptions(t);
+  });
+  // The on-screen keyboard. An iPhone lays it over the page, so --kb lifts the update box and the
+  // sheets above it. Android makes the page shorter instead. On both, the bar at the bottom makes
+  // way while the keyboard is open, and only then: a box can stay in use after its keyboard was closed.
+  const vv = window.visualViewport;
+  if (vv && touch()) {
+    const typing = () => { const el = document.activeElement; return !!el && el.matches('input, textarea'); };
+    let full = vv.height, width = vv.width;
+    const fit = (e) => {
+      const kb = window.innerHeight - vv.height - vv.offsetTop;
+      document.documentElement.style.setProperty('--kb', kb > 80 && vv.scale === 1 ? `${Math.round(kb)}px` : '0px');
+      if (e && e.type === 'resize') { full = typing() && vv.width === width ? Math.max(full, vv.height) : vv.height; width = vv.width; }
+      document.body.classList.toggle('kb-open', typing() && vv.scale === 1 && full - vv.height > 120);
+    };
+    vv.addEventListener('resize', fit);
+    vv.addEventListener('scroll', fit);
+    document.addEventListener('focusin', fit);
+    document.addEventListener('focusout', () => setTimeout(fit, 0));
+  }
+  // A new day: redraw so the days and the late tasks are right.
   let day = M.today();
-  setInterval(() => { if (M.today() !== day) { day = M.today(); renderAll(); } else renderHeader(); }, 60000);
+  setInterval(() => { if (M.today() !== day) { day = M.today(); renderAll(); } }, 60000);
 }
 
 function start() {
-  store.on((what) => { if (what === 'status') { renderHeader(); renderBanner(); } else renderAll(); });
+  store.on((what) => { if (what === 'status') { renderSync(); renderBanner(); } else renderAll(); });
   store.init();
-  renderEmptyDetail();
+  brand.show();
+  $('foot').replaceChildren(`My Tasks ${VERSION}. Created by `, h('b', {}, OWNER), '.');
   wire();
   renderAll();
   // Opened from a reminder: start on what is due.
-  const fromReminder = () => { if (location.hash !== '#today') return; try { history.replaceState(null, '', location.pathname + location.search); } catch (e) { /* stays in the address */ } showDue(); };
-  fromReminder();
+  const fromReminder = () => { if (location.hash !== '#today') return false; try { history.replaceState(null, '', location.pathname + location.search); } catch (e) { /* stays in the address */ } showDue(); return true; };
+  const reminded = fromReminder();
   // The same two kinds of link, opened in a tab where the app is already running.
   window.addEventListener('hashchange', () => {
     if (/[#&]setup=/.test(location.hash)) { if (store.takeSetupLink()) handleSetupLink(); } else fromReminder();
   });
   if (S.pendingSetup) handleSetupLink();
   else if (!S.cfg && !M.hasContent(S.data)) openSetup();
-  if (store.connected()) setTimeout(() => remind.refresh(), 5000);
+  else if (!reminded) openTask(lastOpen.get(), true);
+  if (store.connected()) { setTimeout(() => brand.refresh(), 1200); setTimeout(() => remind.refresh(), 5000); }
   if ('serviceWorker' in navigator && window.isSecureContext) {
     // The service worker asks which version this page runs, so it can reload pages left on an older one.
     navigator.serviceWorker.addEventListener('message', (e) => {
-      if (e.data && e.data.type === 'version?' && e.ports && e.ports[0]) e.ports[0].postMessage({ v: 10 });
+      if (e.data && e.data.type === 'version?' && e.ports && e.ports[0]) e.ports[0].postMessage({ v: 11 });
       // A tap on a reminder while the app is open: show what is due.
       if (e.data && e.data.type === 'show' && e.data.view === 'today') showDue();
     });
-    navigator.serviceWorker.register('sw.js').catch(() => {});
+    navigator.serviceWorker.register('sw.js').then((reg) => {
+      // A page that stays open for days looks for a new version when you leave it, once an hour at
+      // most, so the new one is there when you come back. Not while something is half done.
+      let looked = Date.now();
+      document.addEventListener('visibilitychange', () => {
+        if (!document.hidden || Date.now() - looked < 3600000 || document.querySelector('.overlay') || (D && D.pending && D.pending.length)) return;
+        looked = Date.now();
+        reg.update().catch(() => { /* no connection: next time */ });
+      });
+    }).catch(() => { /* the app works without it */ });
   }
 }
 

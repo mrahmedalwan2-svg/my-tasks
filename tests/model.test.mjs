@@ -215,16 +215,11 @@ test('finishing a repeating task makes exactly one next copy', () => {
   assert.equal(M.liveTasks(d).length, 2);
 });
 
-test('today view: overdue, due today, in progress, next 7 days, without doubles', () => {
+test('counts: open, late, due today, in progress, waiting (the days themselves are checked in agenda.test.mjs)', () => {
   const t0 = '2026-12-20'; const d = M.emptyData(); const add = (p) => { const t = mk(p, 100 + Object.keys(d.tasks).length); d.tasks[t.id] = t; return t; };
   add({ title: 'late', due: '2026-12-18' }); add({ title: 'today', due: t0 }); add({ title: 'doing no date', status: 'doing' });
   add({ title: 'doing today', status: 'doing', due: t0 }); add({ title: 'soon', due: '2026-12-24' }); add({ title: 'far', due: '2027-02-01' });
   add({ title: 'done late', due: '2026-12-01', status: 'done' }); add({ title: 'waiting late', due: '2026-12-10', status: 'waiting' });
-  const g = M.todayGroups(M.liveTasks(d), t0);
-  assert.deepEqual(g.overdue.map((x) => x.title), ['waiting late', 'late']);
-  assert.deepEqual(g.dueToday.map((x) => x.title).sort(), ['doing today', 'today']);
-  assert.deepEqual(g.doing.map((x) => x.title), ['doing no date']);
-  assert.deepEqual(g.upcoming.map((x) => x.title), ['soon']);
   const c = M.counts(M.liveTasks(d), t0);
   assert.deepEqual(c, { open: 7, overdue: 2, today: 2, doing: 2, waiting: 1 });
 });
@@ -252,13 +247,13 @@ test('copy as text and week summary read sensibly', () => {
   const e = mk({ title: 'Old overdue', account: '', due: '2026-12-10' }, now - 86400000 * 20); d.tasks[e.id] = e;
   const w = M.weekText(d, now);
   assert.ok(w.startsWith('Week summary, 14 Dec to 20 Dec'), w.split('\n')[0]);
-  for (const s of ['North field', 'Done\n- Send tickets', 'In progress\n- Finish report: Draft sent for review', 'Waiting\n- Chase PO (waiting on Client)', 'No account', 'Overdue\n- Old overdue (due 10 Dec)']) assert.ok(w.includes(s), 'missing: ' + s + '\n' + w);
+  for (const s of ['North field', 'Done\n- Send tickets', 'In progress\n- Finish report: Draft sent for review', 'Waiting\n- Chase PO (waiting on Client)', 'No account', 'Late\n- Old overdue (due 10 Dec)']) assert.ok(w.includes(s), 'missing: ' + s + '\n' + w);
   const txt = M.taskText(d, a, new Date(now));
   assert.ok(txt.includes('Status: In progress | Account: North field'));
   assert.ok(/- Sat 19 Dec, 12:00: Draft sent for review/.test(txt), txt);
 });
 
-/* ---------- version 2: priority levels, assigned person, progress, subtasks, dashboard ---------- */
+/* ---------- version 2: priority levels, assigned person, progress, subtasks, summary ---------- */
 
 test('priority: High, Medium, Low; data from the first version still reads right', () => {
   const t = (p) => { const x = M.newTask({ title: 'p' + p }, 1000); x.priority = p; return x; };
@@ -356,7 +351,7 @@ test('repeat: the next copy keeps the person and the checklist, unticked and in 
   assert.equal(new Set([...Object.keys(t.subs), ...Object.keys(next.subs)]).size, 6, 'the new subtasks have their own ids');
 });
 
-test('dashboard numbers: status, late, next 7 days, finished per week', () => {
+test('the summary: status, late, next 7 days, finished per week', () => {
   const T = '2026-12-20';                                   // a Sunday
   const at = (d, h = 12) => new Date(d + 'T' + String(h).padStart(2, '0') + ':00:00').getTime();
   const mkT = (props, doneAt) => { const x = M.newTask({ title: 't', ...props }, at('2026-12-01')); if (doneAt) { x.status = 'done'; x.doneAt = doneAt; } return x; };
@@ -378,16 +373,6 @@ test('dashboard numbers: status, late, next 7 days, finished per week', () => {
   assert.deepEqual(o.weeks.map((w) => w.count), [1, 0, 0, 0, 2, 2]);
   const empty = M.overview([], T);
   assert.equal(empty.open, 0); assert.equal(empty.oldestDue, ''); assert.equal(empty.waitingSince, 0);
-});
-
-test('counting open tasks by account or person, with the late ones', () => {
-  const T = '2026-12-20';
-  const mkT = (props) => M.newTask({ title: 't', ...props }, 1000);
-  const tasks = [mkT({ assignee: 'Ali', due: '2026-12-01' }), mkT({ assignee: 'Ali' }), mkT({ assignee: '' , due: T }), mkT({ assignee: 'Sara', status: 'done' })];
-  const rows = M.tally(tasks, (x) => x.assignee || '', T);
-  assert.deepEqual(rows.find((r) => r.key === 'Ali'), { key: 'Ali', open: 2, late: 1 });
-  assert.deepEqual(rows.find((r) => r.key === ''), { key: '', open: 1, late: 0 });
-  assert.equal(rows.some((r) => r.key === 'Sara'), false, 'finished tasks are not counted');
 });
 
 test('month calendar: whole weeks, Sunday first', () => {
@@ -421,7 +406,7 @@ test('export and copy as text carry the new details', () => {
 });
 
 
-/* ---------- version 4: account cards, workload, activity, created vs finished ---------- */
+/* ---------- the summary: by account and person, latest updates, added and finished ---------- */
 
 test('breakdown: open tasks by status, late ones and finished ones, per key', () => {
   const T2 = '2026-12-21';
@@ -430,15 +415,6 @@ test('breakdown: open tasks by status, late ones and finished ones, per key', ()
   const rows = Object.fromEntries(M.breakdown(tasks, (t) => t.account, T2).map((r) => [r.key, r]));
   assert.deepEqual(rows.x, { key: 'x', open: 3, late: 1, todo: 1, doing: 1, waiting: 1, done: 1 });
   assert.deepEqual(rows.y, { key: 'y', open: 2, late: 1, todo: 2, doing: 0, waiting: 0, done: 0 });
-});
-
-test('health: on track with nothing late; behind with three late or a third of the open ones', () => {
-  assert.equal(M.healthOf(5, 0), 'ok');
-  assert.equal(M.healthOf(13, 2), 'warn');
-  assert.equal(M.healthOf(20, 3), 'bad');
-  assert.equal(M.healthOf(2, 1), 'bad');
-  assert.equal(M.healthOf(0, 0), 'ok');
-  assert.equal(M.HEALTH_LABEL.warn, 'Needs attention');
 });
 
 test('recent activity: notes, files and status changes from every task, newest first, deleted ones left out', () => {

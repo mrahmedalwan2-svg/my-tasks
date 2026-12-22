@@ -350,7 +350,7 @@ export function counts(tasks, t = today()) {
   };
 }
 
-// The numbers behind the dashboard: where things stand, the next 7 days, and the last 6 weeks.
+// The numbers behind the summary: where things stand, the next 7 days, and the last 6 weeks.
 export function overview(tasks, t = today()) {
   const open = tasks.filter((x) => x.status !== 'done');
   const done = tasks.filter((x) => x.status === 'done');
@@ -380,20 +380,6 @@ export function overview(tasks, t = today()) {
   };
 }
 
-// Open tasks counted by a key (an account, a person), with how many of them are late.
-export function tally(tasks, keyOf, t = today()) {
-  const map = new Map();
-  for (const x of tasks) {
-    if (x.status === 'done') continue;
-    const k = keyOf(x);
-    if (!map.has(k)) map.set(k, { key: k, open: 0, late: 0 });
-    const r = map.get(k);
-    r.open++;
-    if (x.due && x.due < t) r.late++;
-  }
-  return [...map.values()];
-}
-
 // Tasks counted by a key (an account, a person): open ones by status, late ones, and finished ones.
 export function breakdown(tasks, keyOf, t = today()) {
   const map = new Map();
@@ -408,13 +394,6 @@ export function breakdown(tasks, keyOf, t = today()) {
   }
   return [...map.values()];
 }
-
-// How a group of tasks is doing, from how many are late: ok, warn or bad.
-export function healthOf(open, late) {
-  if (!late) return 'ok';
-  return late >= 3 || late / Math.max(1, open) > 0.3 ? 'bad' : 'warn';
-}
-export const HEALTH_LABEL = { ok: 'On track', warn: 'Needs attention', bad: 'Behind' };
 
 // The latest things that happened across tasks (notes, files, status changes), newest first.
 export function recentActivity(tasks, limit = 8) {
@@ -480,16 +459,6 @@ export function timelineRange(tasks, t = today(), zoom = 'day') {
   if (zoom === 'month') { from = firstOfMonth(from); to = lastOfMonth(to); }
   else { from = startOfWeek(from); to = endOfWeekDay(to); }
   return { from, to, days: dayDiff(to, from) + 1 };
-}
-
-export function todayGroups(tasks, t = today()) {
-  const open = tasks.filter((x) => x.status !== 'done');
-  const overdue = open.filter((x) => x.due && x.due < t).sort(cmpOpen);
-  const dueToday = open.filter((x) => x.due === t).sort(cmpOpen);
-  const doing = open.filter((x) => x.status === 'doing' && !(x.due && x.due <= t)).sort(cmpOpen);
-  const week = addDays(t, 7);
-  const upcoming = open.filter((x) => x.due && x.due > t && x.due <= week && x.status !== 'doing').sort(cmpOpen);
-  return { overdue, dueToday, doing, upcoming };
 }
 
 export function searchBlob(t, accountName = '') {
@@ -564,7 +533,7 @@ export function weekText(data, nowMs = Date.now()) {
     if (done.length) { out.push('Done'); for (const x of done) out.push(`- ${x.title}`); }
     if (moved.length) { out.push('In progress'); for (const x of moved) out.push(`- ${x.title}${latest(x)}`); }
     if (waiting.length) { out.push('Waiting'); for (const x of waiting) out.push(`- ${x.title}${x.waitingOn ? ` (waiting on ${x.waitingOn})` : ''}`); }
-    if (late.length) { out.push('Overdue'); for (const x of late) out.push(`- ${x.title} (due ${fmtDate(x.due, { weekdayName: false, now })})`); }
+    if (late.length) { out.push('Late'); for (const x of late) out.push(`- ${x.title} (due ${fmtDate(x.due, { weekdayName: false, now })})`); }
   }
   if (out.length === 1) out.push('', 'Nothing logged in the last 7 days.');
   return out.join('\n');

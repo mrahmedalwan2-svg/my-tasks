@@ -6,10 +6,10 @@
 // Correct uses it, so spelling can be checked offline after that.
 // A reminder arrives here from the job in your data repo, also while the app is closed.
 
-const CACHE = 'my-tasks-v10';
-const PAGE_VERSION = 10;   // pages answer with their own number: see start() in js/app.js
+const CACHE = 'my-tasks-v11';
+const PAGE_VERSION = 11;   // pages answer with their own number: see start() in js/app.js
 const APP_FILES = ['./', 'index.html', 'css/app.css', 'manifest.webmanifest',
-  'js/app.js', 'js/views.js', 'js/parts.js', 'js/charts.js', 'js/model.js', 'js/store.js', 'js/github.js', 'js/dom.js', 'js/qr.js', 'js/mail.js', 'js/mail-read.js', 'js/mail-worker.js', 'js/correct.js', 'js/spell.js', 'js/fields.js', 'js/smart.js', 'js/theme.js', 'js/cmdk.js', 'js/reminders.js',
+  'js/app.js', 'js/today.js', 'js/agenda.js', 'js/views.js', 'js/parts.js', 'js/brand.js', 'js/model.js', 'js/store.js', 'js/github.js', 'js/dom.js', 'js/qr.js', 'js/mail.js', 'js/mail-read.js', 'js/mail-worker.js', 'js/correct.js', 'js/spell.js', 'js/fields.js', 'js/smart.js', 'js/theme.js', 'js/cmdk.js', 'js/reminders.js',
   'js/vendor/qrcode.js', 'js/vendor/msgreader.js', 'js/vendor/postal-mime.js',
   'icons/favicon.svg', 'icons/icon-192.png', 'icons/apple-touch-icon.png', 'icons/badge-96.png'];
 
@@ -26,7 +26,8 @@ self.addEventListener('activate', (event) => {
     await self.clients.claim();
     // After an update, a page still running the earlier version is reloaded, so two
     // versions never save side by side. Pages already on this version answer and are left alone.
-    if (upgraded) for (const page of await self.clients.matchAll({ type: 'window' })) if (!(await isCurrent(page))) { try { await page.navigate(page.url); } catch (e) { /* it updates on its next load */ } }
+    // The reload is started and not waited for: it can only be answered once this step is over.
+    if (upgraded) for (const page of await self.clients.matchAll({ type: 'window' })) if (!(await isCurrent(page))) page.navigate(page.url).catch(() => { /* it updates on its next load */ });
   })());
 });
 

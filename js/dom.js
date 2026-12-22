@@ -31,7 +31,7 @@ function add(el, kids) {
   }
 }
 
-/* ---------- icons (drawn here, 24 by 24, line style) ---------- */
+/* ---------- icons (drawn here, 24 by 24, straight lines with square ends) ---------- */
 
 const NS = 'http://www.w3.org/2000/svg';
 const ICONS = {
@@ -43,7 +43,6 @@ const ICONS = {
   note: ['M4 5h16v11H10l-5 4v-4H4z'],
   flag: ['M5 21V4', 'M5 4.5h12l-2.5 4 2.5 4H5'],
   repeat: ['M17 3l4 4-4 4', 'M3 11v-1a3 3 0 0 1 3-3h15', 'M7 21l-4-4 4-4', 'M21 13v1a3 3 0 0 1-3 3H3'],
-  clock: ['M12 3a9 9 0 1 0 0 18a9 9 0 0 0 0-18z', 'M12 7.5V12l3 2'],
   check: ['M5 12.5l4.5 4.5L19 7.5'],
   plus: ['M12 5v14', 'M5 12h14'],
   trash: ['M4 7h16', 'M9 7V4h6v3', 'M6.5 7l1 13h9l1-13'],
@@ -53,7 +52,7 @@ const ICONS = {
   file: ['M7 3h7l5 5v13H7z', 'M14 3v5h5'],
   image: ['M3 5h18v14H3z', 'M8.5 8.5a1.5 1.5 0 1 0 0 3a1.5 1.5 0 0 0 0-3z', 'M21 16l-5-5-9 8'],
   mail: ['M3 5h18v14H3z', 'M3 7l9 6 9-6'],
-  more: ['M5 12h.01', 'M12 12h.01', 'M19 12h.01'],
+  more: ['M5.5 12h.01', 'M12 12h.01', 'M18.5 12h.01'],
   right: ['M9 6l6 6-6 6'],
   up: ['M6 15l6-6 6 6'],
   alert: ['M12 4l9 16H3z', 'M12 10v4', 'M12 17v.5'],
@@ -62,47 +61,52 @@ const ICONS = {
   phone: ['M8 3h8a1 1 0 0 1 1 1v16a1 1 0 0 1-1 1H8a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1z', 'M11 18h2'],
   list: ['M8 6h12', 'M8 12h12', 'M8 18h12', 'M4 6h.01', 'M4 12h.01', 'M4 18h.01'],
   sync: ['M20 5v5h-5', 'M4 19v-5h5', 'M19.5 10A8 8 0 0 0 5.6 7.6L4 9', 'M4.5 14a8 8 0 0 0 13.9 2.4L20 15'],
-  dash: ['M4 4h7v9H4z', 'M13 4h7v5h-7z', 'M13 11h7v9h-7z', 'M4 15h7v5H4z'],
   board: ['M4 5h4.6v14H4z', 'M9.7 5h4.6v9H9.7z', 'M15.4 5H20v11.5h-4.6z'],
-  calendar: ['M4 6h16v14H4z', 'M4 10.5h16', 'M8.5 3.5v4', 'M15.5 3.5v4'],
+  calendar: ['M4 6h16v14H4z', 'M4 10.5h16', 'M8.5 3.7v3.6', 'M15.5 3.7v3.6'],
   user: ['M12 4.5a3.7 3.7 0 1 0 0 7.4a3.7 3.7 0 0 0 0-7.4z', 'M5 20a7 7 0 0 1 14 0'],
   left: ['M15 6l-6 6 6 6'],
   down: ['M6 9l6 6 6-6'],
   bell: ['M6 16.5V11a6 6 0 0 1 12 0v5.5l1.5 2h-15z', 'M10 20.5a2 2 0 0 0 4 0'],
-  play: ['M8 5.5v13l10.5-6.5z'],
   pause: ['M9 5.5v13', 'M15 5.5v13'],
   grid: ['M4 4h7v7H4z', 'M13 4h7v7h-7z', 'M4 13h7v7H4z', 'M13 13h7v7h-7z'],
-  logo: ['M7.5 12.5l3 3 6-6.5'],
   spell: ['M3.5 16.5l4.2-11 4.2 11', 'M5.1 12.5h5.2', 'M13.6 15.4l2.6 2.6 4.6-6'],
   keep: ['M7 4h10v16l-5-4-5 4z'],
 };
 
 export function icon(name, size = 20) {
   const svg = document.createElementNS(NS, 'svg');
-  const set = { viewBox: '0 0 24 24', width: size, height: size, fill: 'none', stroke: 'currentColor', 'stroke-width': name === 'more' ? 2.6 : 1.8, 'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'aria-hidden': 'true', class: 'ic' };
+  const set = { viewBox: '0 0 24 24', width: size, height: size, fill: 'none', stroke: 'currentColor', 'stroke-width': name === 'more' ? 3 : 1.7, 'stroke-linecap': 'square', 'stroke-linejoin': 'miter', 'aria-hidden': 'true', class: 'ic' };
   for (const [k, v] of Object.entries(set)) svg.setAttribute(k, v);
   for (const d of ICONS[name] || []) { const p = document.createElementNS(NS, 'path'); p.setAttribute('d', d); svg.append(p); }
   return svg;
 }
 
-// The round mark at the start of every task. Its shape says the status, so it
-// still reads without colour: empty, half, paused, ticked.
-export function ring(status, size = 22) {
+// The Today icon: a small page with today's date on it.
+export function dayIcon(day, size = 22) {
   const svg = document.createElementNS(NS, 'svg');
-  const set = { viewBox: '0 0 24 24', width: size, height: size, 'aria-hidden': 'true', class: `ring ring-${status}` };
-  for (const [k, v] of Object.entries(set)) svg.setAttribute(k, v);
+  for (const [k, v] of Object.entries({ viewBox: '0 0 24 24', width: size, height: size, 'aria-hidden': 'true', class: 'ic ic-day' })) svg.setAttribute(k, v);
+  const el = (tag, attrs, text) => { const e = document.createElementNS(NS, tag); for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v); if (text) e.textContent = text; svg.append(e); };
+  el('path', { d: 'M4 4.5h16V20H4z', fill: 'none', stroke: 'currentColor', 'stroke-width': 1.7 });
+  el('path', { d: 'M4 4.5h16v3.2H4z', fill: 'currentColor' });
+  el('text', { x: 12, y: 17.1, 'text-anchor': 'middle' }, String(day));
+  return svg;
+}
+
+// The square at the start of every task. Its shape says the status, so it still reads
+// without colour: empty (to do), half filled (in progress), two bars (waiting), ticked (done).
+export function statusBox(status, size = 22) {
+  const svg = document.createElementNS(NS, 'svg');
+  for (const [k, v] of Object.entries({ viewBox: '0 0 24 24', width: size, height: size, 'aria-hidden': 'true', class: `sbox sbox-${status}` })) svg.setAttribute(k, v);
   const el = (tag, attrs) => { const e = document.createElementNS(NS, tag); for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v); svg.append(e); };
   if (status === 'done') {
-    el('circle', { cx: 12, cy: 12, r: 10, class: 'ring-fill' });
-    el('path', { d: 'M7.5 12.5l3 3 6-6.5', class: 'ring-mark' });
+    el('rect', { x: 3, y: 3, width: 18, height: 18, rx: 1, class: 'bx-fill' });
+    el('path', { d: 'M7.2 12.3l3.4 3.4 6.4-7.2', class: 'bx-mark' });
   } else if (status === 'waiting') {
-    el('circle', { cx: 12, cy: 12, r: 10, class: 'ring-fill' });
-    el('path', { d: 'M9.5 8.5v7M14.5 8.5v7', class: 'ring-mark' });
-  } else if (status === 'doing') {
-    el('circle', { cx: 12, cy: 12, r: 9, class: 'ring-line' });
-    el('path', { d: 'M12 3a9 9 0 0 0 0 18z', class: 'ring-half' });
+    el('rect', { x: 3, y: 3, width: 18, height: 18, rx: 1, class: 'bx-fill' });
+    el('path', { d: 'M9.5 8.2v7.6M14.5 8.2v7.6', class: 'bx-mark' });
   } else {
-    el('circle', { cx: 12, cy: 12, r: 9, class: 'ring-line' });
+    el('rect', { x: 3.8, y: 3.8, width: 16.4, height: 16.4, rx: 1, class: 'bx-line' });
+    if (status === 'doing') el('path', { d: 'M4 4h8v16H4z', class: 'bx-half' });
   }
   return svg;
 }
@@ -110,8 +114,10 @@ export function ring(status, size = 22) {
 /* ---------- layers: sheets and the task page close with the Back button ---------- */
 
 const layers = [];
-export function openLayer(close) {
+// again: the page was loaded again while this layer was open, so its step is in the history already.
+export function openLayer(close, again = false) {
   layers.push(close);
+  if (again && history.state && history.state.layer) return;
   try { history.pushState({ layer: layers.length }, ''); } catch (e) { /* ignore */ }
 }
 // Ask the top layer to close. The browser's Back does the same thing.
@@ -128,7 +134,6 @@ export function openSheet({ title, body, wide = false, onClose }) {
   const prev = document.activeElement;
   const closeBtn = h('button', { class: 'icon-btn', type: 'button', 'aria-label': 'Close', onclick: () => closeLayer() }, icon('close', 22));
   const sheet = h('div', { class: `sheet${wide ? ' is-wide' : ''}`, role: 'dialog', 'aria-modal': 'true', 'aria-label': title },
-    h('div', { class: 'sheet-grip', 'aria-hidden': 'true' }),
     h('div', { class: 'sheet-h' }, h('h2', {}, title), closeBtn),
     h('div', { class: 'sheet-b' }, body));
   const overlay = h('div', { class: 'overlay', onmousedown: (e) => { if (e.target === overlay) closeLayer(); } }, sheet);
@@ -173,10 +178,10 @@ function menuKey(e) { if (e.key === 'Escape') { e.stopPropagation(); closeMenu()
 export function popMenu(anchor, items) {
   closeMenu();
   const list = items.filter(Boolean);
-  const anyIcon = list.some((it) => it.icon);      // labels line up when only some items have an icon
+  const anyIcon = list.some((it) => it.icon || it.lead);      // labels line up when only some items have an icon
   menuEl = h('div', { class: 'menu', role: 'menu' }, list.map((it) =>
-    h('button', { class: `menu-item${it.danger ? ' is-danger' : ''}`, type: 'button', role: 'menuitem', onclick: () => { closeMenu(); it.run(); } },
-      it.icon ? icon(it.icon, 18) : anyIcon ? h('span', { class: 'ic-gap', 'aria-hidden': 'true' }) : null, it.label)));
+    h('button', { class: `menu-item${it.danger ? ' is-danger' : ''}${it.on ? ' is-on' : ''}`, type: 'button', role: 'menuitem', onclick: () => { closeMenu(); it.run(); } },
+      it.lead || (it.icon ? icon(it.icon, 18) : anyIcon ? h('span', { class: 'ic-gap', 'aria-hidden': 'true' }) : null), h('span', { dir: 'auto' }, it.label), it.note ? h('small', {}, it.note) : null)));
   document.body.append(menuEl);
   const r = anchor.getBoundingClientRect();
   const w = menuEl.offsetWidth, hgt = menuEl.offsetHeight;

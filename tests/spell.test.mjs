@@ -88,14 +88,14 @@ test('a word written in capitals keeps its capitals', () => {
 });
 
 test('reading a text: typos are found with their place; codes, names, links and task words are left alone', () => {
-  const t = 'Recieved teh reprot from Sara for batch AB-1200x and MC MX 8-4610. Mail ali@example.com or see https://example.com/repot or plan.docx. Add #noth @omr !hgh to the KPI list';
+  const t = 'Recieved teh reprot from Sara for batch AB-1200x and KD PX 3-2750. Mail ali@example.com or see https://example.com/repot or plan.docx. Add #noth @omr !hgh to the KPI list';
   const found = S.scan(t, { keep: ['sara'] });
   assert.deepEqual(found.map((f) => [f.from, t.slice(f.off, f.off + f.len), f.kind, f.cands[0].word]), [['Recieved', 'Recieved', 'word', 'received'], ['teh', 'teh', 'word', 'the'], ['reprot', 'reprot', 'word', 'report']]);
   assert.ok(S.scan(t, { keep: ['sara'], suggest: false }).every((f) => f.cands === null), 'suggestions can be left for later');
 });
 
 test('a digit typed for a letter is found; codes with digits are not', () => {
-  const found = S.scan('the d3sign of pump2 and rev3, h2s, the 2nd co2 line and mk53');
+  const found = S.scan('the d3sign of pump2 and rev3, h2s, the 2nd co2 line and xk47');
   assert.deepEqual(found.map((f) => [f.from, f.kind, f.cands[0] && f.cands[0].word]), [['d3sign', 'digit', 'design']]);
 });
 

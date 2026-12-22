@@ -64,8 +64,8 @@ async function device(name, opts) {
         return wrap(rec);
       };
     }
-    // The older checks start in the list, on its Today tab. The dashboard, board and calendar have their own checks further down.
-    if (!localStorage.getItem('mytasks.ui')) localStorage.setItem('mytasks.ui', JSON.stringify({ nav: 'list', view: 'today' }));
+    // Most checks start in the list. The Today screen, the board and the calendar have their own checks further down.
+    if (!localStorage.getItem('mytasks.ui')) localStorage.setItem('mytasks.ui', JSON.stringify({ nav: 'list', view: 'all' }));
     try { Object.defineProperty(navigator, 'clipboard', { value: { writeText: async (t) => { window.__clip = t; } }, configurable: true }); } catch (e) { /* keep the real one */ }
   }, [mock.apiUrl, checkers.url]);
   const page = await ctx.newPage();
@@ -78,7 +78,12 @@ const phone = await device('phone', { viewport: { width: 390, height: 844 }, isM
   userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1' });
 
 const rowOf = (page, title) => page.locator('.row', { has: page.locator('.row-title', { hasText: title }) });
-const acctFilter = (page, name) => page.locator('.chip:visible, .side-acc:visible', { hasText: name });
+// Show one account: a row of names on a computer, a small menu on a phone.
+async function acctFilter(page, name) {
+  if (await page.locator('.atab:visible').count()) { await page.locator('.atab', { hasText: name }).click(); return; }
+  await page.click('#acct-pick');
+  await page.locator('.menu .menu-item', { hasText: name }).click();
+}
 const cardOf = (page, title) => page.locator('.card', { has: page.locator('.card-title', { hasText: title }) });
 const remote = () => mock.json('active.json');
 // A damaged "Outlook" file built from a seed. With seed 22 the reader never finishes on it.
@@ -99,10 +104,9 @@ async function nav(page, key) {
   await until(() => page.evaluate((k) => !document.getElementById(`view-${k}`).hidden, key), `screen ${key}`);
 }
 async function view(page, v) { await nav(page, 'list'); await page.click(`.tab[data-view="${v}"]`); }
-// A number on the dashboard. Leaves the page on the list again.
-async function stat(page, key) { await nav(page, 'home'); const v = await page.locator(`[data-stat="${key}"]`).textContent(); await nav(page, 'list'); return v; }
+const bandLine = (page) => page.locator('#today-line').textContent();
 async function openTask(page, title) { await rowOf(page, title).locator('.row-main').click(); await until(() => page.locator('#detail-col.is-open .d-title').count(), 'task page'); }
-async function closeTask(page) { await page.locator('.detail-top .icon-btn').first().click(); await until(async () => !(await page.locator('#detail-col.is-open').count()), 'task page closed'); }
+async function closeTask(page) { await page.locator('.d-close').click(); await until(async () => !(await page.locator('#detail-col.is-open').count()), 'task page closed'); }
 const shot = (page, name) => page.screenshot({ path: path.join(SHOTS, name + '.png') });
 
 /* ---------- sample files ---------- */
@@ -146,7 +150,14 @@ await step('first visit: setup sheet opens; a wrong token and a wrong repo are e
 });
 
 await step('adding tasks saves them to the data repo; Today gives a due date', async () => {
+  await nav(laptop.page, 'home');
+  await laptop.page.locator('.welcome').waitFor();
+  assert(await laptop.page.locator('#add-home').isHidden(), 'with no tasks at all, Today asks for the first one and nothing else');
+  await view(laptop.page, 'all');
+  await add(laptop.page, 'Just to have one');
+  await nav(laptop.page, 'home');
   await add(laptop.page, 'Reply to the client about the test method');
+  await laptop.page.evaluate(async () => { const st = await import('./js/store.js'); for (const t of Object.values(st.S.data.tasks)) if (t.title === 'Just to have one') st.deleteTask(t.id); });
   await view(laptop.page, 'all');
   await add(laptop.page, 'Check the month-end invoices');
   await until(() => remoteTask('Check the month-end invoices'), 'second task on GitHub');
@@ -154,7 +165,9 @@ await step('adding tasks saves them to the data repo; Today gives a due date', a
   const today = await laptop.page.evaluate(async () => (await import('./js/model.js')).today());
   assert(a.due === today, 'task added from Today is due today');
   assert(remoteTask('Check the month-end invoices').due === '', 'task added from All has no date');
-  assert((await stat(laptop.page, 'today')) === '1', 'Due today shows 1 on the dashboard');
+  await nav(laptop.page, 'home');
+  assert((await laptop.page.locator('.lc.is-now em').textContent()) === '1' && (await bandLine(laptop.page)).startsWith('1 task due today'), 'Today counts it: ' + await bandLine(laptop.page));
+  await nav(laptop.page, 'list');
   const text = mock.text('active.json');
   assert(text.split('\n').length >= 6 && text.endsWith('}}\n'), 'file is written one task per line');
 });
@@ -189,7 +202,7 @@ await step('a change on the phone shows on the laptop without reloading', async 
   await shot(phone.page, '04-phone-task');
   await until(() => rowOf(laptop.page, 'Check the month-end invoices').locator('.row-last', { hasText: 'Asked finance' }).count(), 'update reaches the laptop');
   await nav(laptop.page, 'home');
-  await until(async () => (await laptop.page.locator('[data-stat="doing"]').textContent()) === '1', 'In progress count on the laptop dashboard');
+  await until(async () => (await laptop.page.locator('.key-b[data-status="doing"] b').textContent()) === '1', 'In progress count in the summary on the laptop');
   await nav(laptop.page, 'list');
   await phone.page.goBack();
   await until(async () => !(await phone.page.locator('#detail-col.is-open').count()), 'Back closes the task page on the phone');
@@ -201,6 +214,7 @@ await step('edits made on two devices while one is offline are both kept', async
   await view(laptop.page, 'all');
   await openTask(laptop.page, title);
   await laptop.page.fill('#f-notes', 'Keep the first method as a screen. See clause 4.7.');
+  await laptop.page.click('#f-more');
   await laptop.page.fill('#f-who', 'Sam');
   await laptop.page.locator('#f-who').blur();
   await until(async () => (await pill(laptop.page)) === 'Offline', 'laptop shows Offline');
@@ -253,7 +267,7 @@ await step('attach Word, Outlook, picture, PDF and an Arabic-named file; bytes o
 await step('the phone opens the picture and downloads the Word file and the Outlook email unchanged', async () => {
   const title = 'Reply to the client about the test method';
   await view(phone.page, 'all');
-  await until(() => rowOf(phone.page, title).locator('.row-meta .tag', { hasText: '5' }).count(), 'file count on the phone row');
+  await until(() => rowOf(phone.page, title).locator('.row-sub', { hasText: '5 files' }).count(), 'file count on the phone row');
   await openTask(phone.page, title);
   await phone.page.locator('.file', { hasText: 'site photo.png' }).click();
   await until(() => phone.page.evaluate(() => { const i = document.querySelector('.file-view img'); return i && i.complete && i.naturalWidth === 900; }), 'picture shown at full size');
@@ -343,7 +357,7 @@ await step('deleting an update removes its files from the repo; deleting a task 
   await synced(laptop.page);
   const evil = '<img src=x onerror="window.__xss=1"><script>window.__xss=2</script>';
   await openTask(laptop.page, evil);
-  await laptop.page.locator('.detail-top .icon-btn').last().click();
+  await laptop.page.locator('.d-more').click();
   await laptop.page.locator('.menu-item', { hasText: 'Delete task' }).click();
   await laptop.page.locator('.sheet .btn-danger').click();
   await until(async () => !(await rowOf(laptop.page, evil).count()), 'gone on the laptop');
@@ -355,12 +369,15 @@ await step('a weekly task makes its next copy when finished, and Undo takes both
   await view(laptop.page, 'all');
   await add(laptop.page, 'Weekly status report');
   await openTask(laptop.page, 'Weekly status report');
+  assert(await laptop.page.locator('#f-repeat').isHidden(), 'details most tasks do not use wait behind one button');
+  await laptop.page.click('#f-more');
+  assert(await laptop.page.locator('#f-more').isHidden(), 'the button goes once they show');
   await laptop.page.selectOption('#f-repeat', 'weekly');
   const M = await laptop.page.evaluate(async () => { const m = await import('./js/model.js'); const t = m.today(); return { today: t, next: m.nextDue(t, 'weekly', t), after: m.addDays(t, 14) }; });
   await laptop.page.fill('#f-due', M.today);
   await laptop.page.locator('#f-due').blur();
   await closeTask(laptop.page);
-  await rowOf(laptop.page, 'Weekly status report').locator('.ring-btn').click();
+  await rowOf(laptop.page, 'Weekly status report').locator('.tick').click();
   // The tick plays for a moment before it is saved, so wait for the message that it was.
   await until(() => laptop.page.locator('.toast span', { hasText: 'The next one is due' }).count(), 'finished, with the next copy made');
   await until(async () => (await rowOf(laptop.page, 'Weekly status report').count()) === 1, 'one open copy in All');
@@ -380,12 +397,12 @@ await step('a repeating task ticked before its date asks first, so repeated taps
   const copies = () => Object.values(remote().tasks).filter((t) => t.title === title && !t.gone);
   const after = await laptop.page.evaluate(async () => { const m = await import('./js/model.js'); return m.addDays(m.today(), 14); });
   await view(laptop.page, 'all');
-  await rowOf(laptop.page, title).locator('.ring-btn').click();                    // due today: no question
+  await rowOf(laptop.page, title).locator('.tick').click();                    // due today: no question
   await until(() => copies().length === 2, 'next copy made');
   assert(!(await laptop.page.locator('.overlay').count()), 'no question for a task that is due');
   assert(/The next one is due /.test(await laptop.page.locator('.toast span').textContent()), 'the message says when the next one is due');
   // The next copy sits where the finished one was. Ticking again must ask, not finish next week's copy.
-  await rowOf(laptop.page, title).locator('.ring-btn').click();
+  await rowOf(laptop.page, title).locator('.tick').click();
   await until(() => laptop.page.locator('.sheet-h h2', { hasText: 'Not due yet' }).count(), 'question before finishing early');
   assert((await laptop.page.locator('.ask-text').textContent()).includes('Mark it done now?'), 'question text');
   await laptop.page.locator('.sheet .btn', { hasText: 'Not yet' }).click();
@@ -415,18 +432,18 @@ await step('accounts: add one, rename it, file a task under it, filter by it', a
   await inputs.nth(1).fill('North field');
   await inputs.nth(1).blur();
   await laptop.page.locator('.sheet-h .icon-btn').click();
-  await until(() => laptop.page.locator('.chip', { hasText: 'North field' }).count(), 'chip for the new account');
+  await until(() => laptop.page.locator('.atab', { hasText: 'North field' }).count(), 'the new account is in the filter');
   await openTask(laptop.page, 'Check the month-end invoices');
   await laptop.page.selectOption('#f-account', { label: 'North field' });
   await closeTask(laptop.page);
-  await acctFilter(laptop.page, 'North field').click();
+  await acctFilter(laptop.page, 'North field');
   await until(async () => (await laptop.page.locator('.row').count()) === 1 && (await rowOf(laptop.page, 'Check the month-end invoices').count()) === 1, 'filter shows only that account');
   await add(laptop.page, 'New task while filtered');
   await synced(laptop.page);
   const acc = remote().settings.accounts.find((a) => a.name === 'North field');
   assert(remoteTask('New task while filtered').account === acc.id, 'a task added under a filter takes that account');
-  await until(() => phone.page.locator('.chip', { hasText: 'North field' }).count(), 'account reaches the phone');
-  await acctFilter(laptop.page, 'All accounts').click();
+  await until(() => phone.page.locator('.atab', { hasText: 'North field' }).count(), 'account reaches the phone');
+  await acctFilter(laptop.page, 'All accounts');
 });
 
 await step('new task sheet on the phone: name, account, date, priority and person are saved', async () => {
@@ -434,7 +451,7 @@ await step('new task sheet on the phone: name, account, date, priority and perso
   await nav(phone.page, 'board');
   await phone.page.click('#fab');
   await until(() => phone.page.locator('.sheet-h h2', { hasText: 'New task' }).count(), 'sheet opens');
-  await phone.page.locator('.sheet .btn-red').click();
+  await phone.page.locator('.sheet .btn-main').click();
   await until(async () => (await phone.page.locator('.form-msg').textContent()) === 'Give the task a name.', 'asks for a name');
   await phone.page.fill('#nt-title', title);
   await phone.page.selectOption('#nt-account', { label: 'North field' });
@@ -442,14 +459,14 @@ await step('new task sheet on the phone: name, account, date, priority and perso
   await phone.page.locator('.nt .seg-b[data-prio="1"]').click();
   await phone.page.fill('#nt-who', 'Omar');
   await shot(phone.page, '19-phone-new-task');
-  await phone.page.locator('.sheet .btn-red').click();
+  await phone.page.locator('.sheet .btn-main').click();
   const t = await until(() => remoteTask(title), 'new task on GitHub');
   const tomorrow = await phone.page.evaluate(async () => { const m = await import('./js/model.js'); return m.addDays(m.today(), 1); });
   const acc = remote().settings.accounts.find((a) => a.name === 'North field');
   assert(t.due === tomorrow && t.priority === 1 && t.assignee === 'Omar' && t.account === acc.id && t.status === 'todo', 'fields saved: ' + JSON.stringify([t.due, t.priority, t.assignee, t.account, t.status]));
   const card = cardOf(phone.page, title);
   await until(() => card.count(), 'card on the board');
-  assert((await card.locator('.pr.is-high').count()) === 1 && (await card.locator('.av').textContent()) === 'OM' && (await card.locator('.due').textContent()) === 'Tomorrow', 'card shows priority, person and date');
+  assert((await card.locator('.pr.is-high').count()) === 1 && (await card.locator('.card-sub').textContent()) === 'North fieldOmar' && (await card.locator('.due').textContent()) === 'Tomorrow', 'card shows priority, account, person and date');
   await phone.page.locator('.toast button', { hasText: 'Open' }).click();
   await until(() => phone.page.locator('#detail-col.is-open .d-title').count(), 'Open in the message shows the task page');
   assert((await phone.page.inputValue('#f-assignee')) === 'Omar', 'person on the task page');
@@ -457,7 +474,7 @@ await step('new task sheet on the phone: name, account, date, priority and perso
   await phone.page.goBack();
   await until(async () => !(await phone.page.locator('#detail-col.is-open').count()), 'task page closed');
   await view(laptop.page, 'all');
-  await until(async () => (await rowOf(laptop.page, title).locator('.av').textContent().catch(() => '')) === 'OM', 'the laptop row shows the person');
+  await until(async () => (await rowOf(laptop.page, title).locator('.c-who').textContent().catch(() => '')) === 'Omar', 'the laptop row shows the person');
   assert((await rowOf(laptop.page, title).locator('.pr.is-high').count()) === 1, 'the laptop row shows High');
 });
 
@@ -473,9 +490,9 @@ await step('subtasks fill the progress bar on both devices; the first tick start
   assert(await laptop.page.locator('#f-progress').isHidden(), 'with subtasks the slider goes away');
   await laptop.page.locator('.sub-tick').nth(0).click();
   await until(() => remoteTask(title).status === 'doing', 'the first tick moves the task to In progress');
-  assert((await laptop.page.locator('.prog .sec-t b').textContent()) === '33%', 'progress shows 33%');
+  assert((await laptop.page.locator('.prog b').textContent()) === '33%', 'progress shows 33%');
   await view(phone.page, 'all');
-  await until(async () => (await rowOf(phone.page, title).locator('.pg-t').textContent().catch(() => '')) === '1/3', 'progress on the phone row');
+  await until(async () => (await rowOf(phone.page, title).locator('.row-sub .nw').first().textContent().catch(() => '')) === '1 of 3', 'progress on the phone row');
   await openTask(phone.page, title);
   await phone.page.locator('.sub-t').nth(2).fill('Confirm the delivery date with the supplier');
   await phone.page.locator('.sub-t').nth(2).blur();
@@ -502,41 +519,79 @@ await step('subtasks fill the progress bar on both devices; the first tick start
   assert((await rowOf(laptop.page, 'New task while filtered').locator('.pg-t').textContent()) === '60%', 'the row shows 60%');
 });
 
-await step('dashboard: the numbers match the data, the charts are drawn, and a tap opens those tasks', async () => {
-  await nav(laptop.page, 'home');
-  const o = await laptop.page.evaluate(async () => { const m = await import('./js/model.js'); const st = await import('./js/store.js'); return m.overview(m.liveTasks(st.S.data)); });
-  for (const [key, val] of [['overdue', o.overdue], ['today', o.today], ['doing', o.doing], ['waiting', o.waiting], ['doneweek', o.doneWeek]]) assert((await laptop.page.locator(`[data-stat="${key}"]`).textContent()) === String(val), `${key} should show ${val}`);
-  assert(o.open > 0 && (await laptop.page.locator('.donut-n').textContent()) === String(o.open), 'the ring shows the open count');
-  assert((await laptop.page.locator('.cols7:not(.is-weeks) .colc').count()) === 7, 'seven day columns');
-  const accts = await laptop.page.evaluate(async () => { const st = await import('./js/store.js'); return st.S.data.settings.accounts.map((a) => a.name); });
-  const cards = await laptop.page.locator('.acc-card b[dir]').allTextContents();
-  assert(cards.length >= 1 && cards.every((n) => accts.includes(n) || n === 'No account'), 'a card for each account with tasks: ' + cards.join(', '));
-  const north = await laptop.page.evaluate(async () => { const m = await import('./js/model.js'); const st = await import('./js/store.js'); const id = st.S.data.settings.accounts.find((a) => a.name === 'North field').id; const r = m.breakdown(m.liveTasks(st.S.data), (t) => t.account).find((x) => x.key === id); return { pct: Math.round((r.done / (r.open + r.done)) * 100), open: r.open }; });
-  const card = laptop.page.locator('.acc-card', { hasText: 'North field' });
-  assert((await card.locator('.acc-pct b').textContent()) === `${north.pct}%` && (await card.locator('.acc-nums').textContent()).startsWith(`${north.open} open`), 'the North field card shows its own numbers');
-  assert((await laptop.page.locator('.panel-h h2', { hasText: 'Workload by person' }).count()) === 1 && (await laptop.page.locator('.panel-h h2', { hasText: 'Recent activity' }).count()) === 1, 'workload and recent activity are drawn');
-  assert((await laptop.page.locator('.hbar', { hasText: 'Me' }).count()) === 1 && (await laptop.page.locator('.hbar', { hasText: 'Omar' }).count()) === 1, 'Me and Omar each have a bar');
-  assert((await laptop.page.locator('.act').count()) >= 1 && (await laptop.page.locator('.legend-row .sw.is-new').count()) === 1, 'activity rows and the created and finished chart');
-  await shot(laptop.page, '20-laptop-dashboard');
-  await laptop.page.locator('.kpi', { hasText: 'Waiting' }).click();
-  await until(async () => (await laptop.page.locator('.tab.is-on').getAttribute('data-view')) === 'waiting', 'the Waiting number opens the Waiting list');
-  await nav(laptop.page, 'home');
-  await card.click();
-  await until(async () => (await laptop.page.locator('.side-acc.is-on').textContent()).includes('North field') && (await laptop.page.locator('.tab.is-on').getAttribute('data-view')) === 'all', 'an account card filters the list');
-  assert((await laptop.page.locator('#bar-filter').isVisible()) && (await laptop.page.locator('#bar-filter').textContent()).includes('North field'), 'the top bar shows the filter');
-  await laptop.page.locator('#bar-filter .bar-filter-x').click();
-  await until(async () => (await laptop.page.locator('.side-acc.is-on').textContent()).includes('All accounts') && (await laptop.page.locator('#bar-filter').isHidden()), 'the cross on the filter shows all accounts again');
-  await nav(laptop.page, 'home');
-  await laptop.page.locator('.hbar', { hasText: 'Omar' }).click();
-  await until(() => laptop.page.locator('.sec-h', { hasText: 'Results for "Omar"' }).count(), 'a person bar searches for that person');
-  assert((await rowOf(laptop.page, 'Order the scale inhibitor').count()) === 1, 'the search finds the task assigned to Omar');
-  assert((await laptop.page.locator('#view-title').textContent()) === 'Search', 'the top bar says Search');
-  await laptop.page.click('#search-close');
-  await until(() => laptop.page.evaluate(() => !document.getElementById('view-home').hidden), 'closing the search goes back to the dashboard');
-  await nav(phone.page, 'home');
-  await until(() => phone.page.locator('.donut').count(), 'dashboard on the phone');
-  await shot(phone.page, '21-phone-dashboard');
-  await nav(laptop.page, 'list'); await nav(phone.page, 'list');
+await step('Today: every open task once, by day; the chart and the summary match the data and lead to those tasks', async () => {
+  const p = laptop.page;
+  await nav(p, 'home');
+  const want = await p.evaluate(async () => {
+    const m = await import('./js/model.js'), a = await import('./js/agenda.js'), { S } = await import('./js/store.js');
+    const all = m.liveTasks(S.data), t0 = m.today();
+    const by = (key) => m.breakdown(all, key).filter((r) => r.open);
+    return { groups: a.groupsOf(all, t0).map((g) => [g.key, g.items.map((t) => t.title)]), load: a.loadOf(all, t0, 14).days.map((d) => (d.count ? String(d.count) : '')), o: m.overview(all, t0), l: a.lineOf(all, t0),
+      people: by((t) => (t.assignee || '').trim()).map((r) => [r.key || 'Me', r.open]), accounts: by((t) => t.account).map((r) => [(S.data.settings.accounts.find((x) => x.id === r.key) || { name: 'No account' }).name, r.open]) };
+  });
+  const shown = await p.locator('.day:not(.is-done)').evaluateAll((els) => els.map((e) => [e.dataset.day, [...e.querySelectorAll('.row-title')].map((x) => x.textContent)]));
+  assert(JSON.stringify(shown) === JSON.stringify(want.groups), `the days and their tasks:\n${JSON.stringify(shown)}\n${JSON.stringify(want.groups)}`);
+  assert(want.o.open > 0 && shown.reduce((n, g) => n + g[1].length, 0) === want.o.open, 'every open task shows once');
+  assert(JSON.stringify(await p.locator('.lc[data-date] em').allTextContents()) === JSON.stringify(want.load), 'the chart counts what is due on each of the 14 days');
+  assert((await bandLine(p)).replace(/\s+/g, ' ').trim() === [want.l.due, want.l.late || want.l.calm, want.l.done].filter(Boolean).join(' '), 'the line says where things stand: ' + await bandLine(p));
+  for (const [key, val] of [['todo', want.o.todo], ['doing', want.o.doing], ['waiting', want.o.waiting]]) assert((await p.locator(`.key-b[data-status="${key}"] b`).textContent()) === String(val), `${key} should show ${val}`);
+  const bars = async (title) => p.locator('.sb', { has: p.locator('h2', { hasText: title }) }).locator('.hb').evaluateAll((els) => els.map((e) => [e.querySelector('.hb-l').textContent, Number(e.querySelector('b').textContent)]));
+  const sorted = (x) => JSON.stringify([...x].sort((a, b) => (a[0] < b[0] ? -1 : 1)));
+  assert(sorted(await bars('By account')) === sorted(want.accounts), 'a bar for each account with open tasks: ' + JSON.stringify(await bars('By account')));
+  assert(sorted(await bars('By person')) === sorted(want.people) && want.people.some((r) => r[0] === 'Omar'), 'a bar for each person: ' + JSON.stringify(await bars('By person')));
+  assert((await p.locator('.wk').count()) === 6 && (await p.locator('.lt').count()) >= 1, 'six weeks of added and finished, and the latest updates');
+  await shot(p, '20-laptop-today');
+  // What a press leads to.
+  await p.locator('.key-b[data-status="waiting"]').click();
+  await until(() => p.evaluate(() => !document.getElementById('view-board').hidden), 'a status opens the board');
+  await nav(p, 'home');
+  await p.locator('.hb', { hasText: 'North field' }).click();
+  await until(async () => (await p.locator('.atab.is-on').textContent()).includes('North field') && (await p.locator('.tab.is-on').getAttribute('data-view')) === 'all', 'an account bar shows that account in the list');
+  await nav(p, 'home');
+  assert((await p.locator('.day .row').count()) < want.o.open, 'the filter holds on Today too');
+  await acctFilter(p, 'All accounts');
+  await p.locator('.hb', { hasText: 'Omar' }).click();
+  await until(async () => (await p.locator('#view-title').textContent()) === 'Search', 'a person bar searches for that person');
+  assert(/^\d+ tasks? for "Omar"\.$/.test(await bandLine(p)) && (await rowOf(p, 'Order the scale inhibitor').count()) === 1, 'the search finds the task assigned to Omar: ' + await bandLine(p));
+  await p.click('#search-close');
+  await until(() => p.evaluate(() => !document.getElementById('view-home').hidden), 'closing the search goes back to Today');
+  // Latest updates open their task; the task that is open is marked in its row.
+  const first = await p.locator('.lt b').first().textContent();
+  await p.locator('.lt').first().click();
+  await until(async () => (await p.locator('.d-title').inputValue().catch(() => '')) === first, 'an update opens its task');
+  await closeTask(p);
+  await nav(p, 'list');
+});
+
+await step('Today on the phone: tasks first, the summary on its own tab, one account from the menu, and a day of the chart leads to its tasks', async () => {
+  const p = phone.page;
+  await nav(p, 'home');
+  const top = await p.locator('.day .row').first().boundingBox();
+  assert(top.y + top.height < 844 - 66, 'the first task is in sight without scrolling');
+  assert((await p.locator('.lc[data-date]').count()) === 7 && await p.locator('#summary').isHidden(), 'seven days in the chart, and no summary under the tasks');
+  await shot(p, '21-phone-today');
+  await p.locator('.tab[data-pane="summary"]').click();
+  await until(() => p.locator('.sb h2', { hasText: 'By status' }).isVisible(), 'the summary has its own tab');
+  assert(!(await p.locator('.day').count()), 'and the tasks make way');
+  await shot(p, '21b-phone-summary');
+  // Tomorrow has a task: its column leads there, from the summary as well.
+  const d = await p.evaluate(async () => { const m = await import('./js/model.js'); const t = m.today(); return { tom: m.addDays(t, 1), free: [2, 3, 4, 5, 6].map((n) => m.addDays(t, n)) }; });
+  await p.locator(`.lc[data-date="${d.tom}"]`).click();
+  await until(() => p.locator(`.day[data-day="${d.tom}"]`).count(), 'back on the tasks');
+  await until(() => p.locator(`.day[data-day="${d.tom}"]`).evaluate((el) => { const y = el.getBoundingClientRect().top; const end = window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 2; return (y >= 50 && y < 75) || end; }), 'tomorrow is at the top');
+  // A day with nothing due opens the calendar on that day.
+  let empty = '';
+  for (const x of d.free) if (!(await p.locator(`.day[data-day="${x}"]`).count())) { empty = x; break; }
+  await p.evaluate(() => window.scrollTo(0, 0));
+  await p.locator(`.lc[data-date="${empty}"]`).click();
+  await until(() => p.locator(`.cday.is-sel[data-date="${empty}"]`).count(), 'a day with nothing due opens in the calendar');
+  // One account, for every screen.
+  await nav(p, 'home');
+  await acctFilter(p, 'North field');
+  await until(async () => (await p.locator('#acct-pick').textContent()).includes('North field'), 'the picked account is named in the band');
+  assert(await p.locator('.day .row').evaluateAll((els) => els.every((e) => e.querySelector('.s-acc') && e.querySelector('.s-acc').textContent === 'North field')), 'only its tasks show');
+  await acctFilter(p, 'All accounts');
+  await nav(p, 'list');
 });
 
 await step('list: group by status, priority or due date with the right counts; a group folds away and stays folded; the plus sits in the phone tab bar', async () => {
@@ -559,12 +614,12 @@ await step('list: group by status, priority or due date with the right counts; a
   });
   const count = async (key) => { const el = p.locator(`#list .sec-h[data-sec="${key}"] small`); return (await el.count()) ? Number(await el.textContent()) : 0; };
   for (const [group, keys] of [['status', ['s-doing', 's-waiting', 's-todo']], ['priority', ['p-1', 'p-0', 'p--1']], ['due', ['d-late', 'd-today', 'd-none']]]) {
-    await p.click(`.grp .seg2-b[data-group="${group}"]`);
-    await until(async () => (await p.locator(`.grp .seg2-b[data-group="${group}"]`).getAttribute('aria-pressed')) === 'true', `grouped by ${group}`);
+    await p.click(`.grp .pick-b[data-group="${group}"]`);
+    await until(async () => (await p.locator(`.grp .pick-b[data-group="${group}"]`).getAttribute('aria-pressed')) === 'true', `grouped by ${group}`);
     for (const key of keys) assert((await count(key)) === want[key], `${key}: ${await count(key)} shown, ${want[key]} in the data`);
     assert((await p.locator('#list .row').count()) === want.open, `every open task shows once when grouped by ${group}`);
   }
-  assert((await p.locator('#list .sec-h[data-sec="d-late"]').getAttribute('class')).includes('is-late'), 'the Overdue group is marked late');
+  assert((await p.locator('#list .sec-h[data-sec="d-late"]').getAttribute('class')).includes('is-late') && (await rowOf(p, 'Late for the grouping check').locator('.due.is-late').textContent()) === '2 days late', 'the late group and its task are marked');
   await shot(p, '22b-laptop-group-by-due');
   // Fold a group: its rows go away, and it stays folded after a reload.
   const first = p.locator('#list .sec-h').first();
@@ -577,12 +632,12 @@ await step('list: group by status, priority or due date with the right counts; a
   assert((await p.locator(`#list .sec-h[data-sec="${key}"] .sec-fold`).getAttribute('aria-expanded')) === 'false' && (await p.locator('#list .row').count()) === want.open - inGroup, 'still folded after a reload');
   await p.locator(`#list .sec-h[data-sec="${key}"] .sec-fold`).click();
   await until(async () => (await p.locator('#list .row').count()) === want.open, 'unfolded');
-  await p.click('.grp .seg2-b[data-group="account"]');
-  await until(async () => (await p.locator('.grp .seg2-b[data-group="account"]').getAttribute('aria-pressed')) === 'true', 'back to accounts');
+  await p.click('.grp .pick-b[data-group="account"]');
+  await until(async () => (await p.locator('.grp .pick-b[data-group="account"]').getAttribute('aria-pressed')) === 'true', 'back to accounts');
   await p.evaluate(async (id) => { const st = await import('./js/store.js'); st.deleteTask(id); }, lateId);
   await until(() => !remoteTask('Late for the grouping check'), 'the check task is gone again', 15000);
   await synced(p);
-  // The phone: the red plus is the middle of the tab bar, and it opens a new task.
+  // The phone: the plus is the middle of the tab bar, and it opens a new task.
   assert(await phone.page.locator('#tabbar > :nth-child(3)#fab').isVisible(), 'the plus is the third item of the phone tab bar');
 });
 
@@ -610,15 +665,15 @@ await step('board: four columns; a card moves by its menu and, on a computer, by
   await nav(phone.page, 'board');
   await until(() => cardOf(phone.page, title).count(), 'card on the phone board');
   assert(!(await cardOf(phone.page, title).evaluate((el) => el.draggable)), 'no dragging on a touch screen: the menu moves cards there');
-  await phone.page.locator('.bseg-b[data-col="done"]').click();
+  await phone.page.locator('.tab[data-col="done"]').click();
   await until(() => phone.page.evaluate(() => document.querySelector('.board').scrollLeft > 200), 'the column switcher scrolls the board');
-  await until(async () => (await phone.page.locator('.bseg-b.is-on').getAttribute('data-col')) === 'done', 'the switcher marks the column in view');
-  await phone.page.locator('.bseg-b[data-col="waiting"]').click();
-  await until(async () => (await phone.page.locator('.bseg-b.is-on').getAttribute('data-col')) === 'waiting', 'back to Waiting');
+  await until(async () => (await phone.page.locator('.tab.is-on').getAttribute('data-col')) === 'done', 'the switcher marks the column in view');
+  await phone.page.locator('.tab[data-col="waiting"]').click();
+  await until(async () => (await phone.page.locator('.tab.is-on').getAttribute('data-col')) === 'waiting', 'back to Waiting');
   await col(phone.page, 'waiting').locator('.bcol-add').click();
   await until(() => phone.page.locator('.sheet-h h2', { hasText: 'New task in Waiting' }).count(), 'the sheet names the column');
   await phone.page.fill('#nt-title', 'Wait for the lab result');
-  await phone.page.locator('.sheet .btn-red').click();
+  await phone.page.locator('.sheet .btn-main').click();
   await until(() => { const t = remoteTask('Wait for the lab result'); return t && t.status === 'waiting'; }, 'task created straight into Waiting');
   await until(() => col(phone.page, 'waiting').locator('.card', { hasText: 'Wait for the lab result' }).count(), 'its card is in Waiting');
   await shot(phone.page, '23-phone-board');
@@ -628,11 +683,11 @@ await step('board: four columns; a card moves by its menu and, on a computer, by
 await step('calendar: a day lists what is due; a task added from a day gets that date; dragging changes the date', async () => {
   const d = await laptop.page.evaluate(async () => { const m = await import('./js/model.js'); const t = m.today(); return { t, tomorrow: m.addDays(t, 1) }; });
   const cell = (page, day) => page.locator(`.cday[data-date="${day}"]`);
-  await nav(laptop.page, 'home');
-  await laptop.page.locator('.cols7:not(.is-weeks) .colc').nth(1).click();           // tomorrow's column on the dashboard
-  await until(() => cell(laptop.page, d.tomorrow).count(), 'the calendar opens on that day');
-  assert(await cell(laptop.page, d.tomorrow).evaluate((el) => el.classList.contains('is-sel')), 'the day from the dashboard is picked');
-  assert((await laptop.page.locator('#view-title').textContent()) === 'Calendar', 'top bar says Calendar');
+  await nav(laptop.page, 'calendar');
+  assert(await cell(laptop.page, d.t).evaluate((el) => el.classList.contains('is-sel')), 'it starts on today');
+  await cell(laptop.page, d.tomorrow).click();
+  await until(() => cell(laptop.page, d.tomorrow).evaluate((el) => el.classList.contains('is-sel')), 'a day is picked with a click');
+  assert(/^[A-Z][a-z]+ \d{4}$/.test(await laptop.page.locator('#view-title').textContent()), 'the band names the month: ' + await laptop.page.locator('#view-title').textContent());
   await until(() => laptop.page.locator('.cpanel .row-title', { hasText: 'Order the scale inhibitor' }).count(), 'its tasks are listed beside the month');
   assert((await cell(laptop.page, d.tomorrow).locator('.cchip', { hasText: 'Order the scale' }).count()) === 1, 'the task shows on its day');
   await laptop.page.locator('.cpanel .btn', { hasText: 'Add task' }).click();
@@ -650,15 +705,16 @@ await step('calendar: a day lists what is due; a task added from a day gets that
   await laptop.page.locator('.toast button', { hasText: 'Undo' }).click();
   await until(() => remoteTask('Book the site visit').due === d.tomorrow, 'Undo restores the date');
   await shot(laptop.page, '24-laptop-calendar');
-  await laptop.page.locator('.seg2-b[data-mode="week"]').click();
+  await laptop.page.locator('.tab[data-mode="week"]').click();
   await until(async () => (await laptop.page.locator('.wday').count()) === 7, 'seven days in the week view');
   assert((await laptop.page.locator(`.wday[data-date="${d.tomorrow}"] .row-title`, { hasText: 'Book the site visit' }).count()) === 1, 'the task is in its day column');
   await shot(laptop.page, '24b-laptop-week');
-  await laptop.page.locator('.seg2-b[data-mode="month"]').click();
+  await laptop.page.locator('.tab[data-mode="month"]').click();
   await laptop.page.locator('.nodate summary').click();
   await until(() => laptop.page.locator('.nodate .row').count(), 'tasks without a date are listed under the calendar');
   await nav(phone.page, 'calendar');
-  await until(() => phone.page.locator('.cpanel .row-title', { hasText: 'Reply to the client' }).count(), 'phone: today is picked and its task is listed under the month');
+  await phone.page.locator('.tab-x .btn', { hasText: 'Today' }).click();
+  await until(() => phone.page.locator('.cpanel .row-title', { hasText: 'Reply to the client' }).count(), 'phone: Today picks today, and its task is listed under the month');
   assert((await cell(phone.page, d.t).locator('.cdot').count()) >= 1, 'days with tasks carry dots on the phone');
   assert(await cell(phone.page, d.t).evaluate((el) => el.classList.contains('is-today')), 'today is marked');
   await shot(phone.page, '25-phone-calendar');
@@ -991,10 +1047,10 @@ await step('reminders: the service worker shows what the job sends, and a tap le
   const sw = laptop.ctx.serviceWorkers().find((w) => w.url().endsWith('/my-tasks/sw.js'));
   assert(sw, 'the service worker is running');
   await sw.evaluate(async () => { for (const c of await self.clients.matchAll({ type: 'window', includeUncontrolled: true })) c.postMessage({ type: 'show', view: 'today' }); });
-  await until(() => p.evaluate(() => !document.getElementById('view-list').hidden && document.querySelector('.tab.is-on').dataset.view === 'today'), 'the open page jumps to Today');
+  await until(() => p.evaluate(() => !document.getElementById('view-home').hidden), 'the open page jumps to Today');
   // And what it does when the app was closed: it opens the app with #today.
-  const onToday = (page) => page.evaluate(() => !document.getElementById('view-list').hidden && document.querySelector('.tab.is-on').dataset.view === 'today' && !location.hash);
-  await nav(p, 'home');
+  const onToday = (page) => page.evaluate(() => !document.getElementById('view-home').hidden && !location.hash);
+  await nav(p, 'board');
   const fresh = await laptop.ctx.newPage();
   await fresh.goto(`${mock.siteUrl}#today`);
   await until(() => onToday(fresh), 'a closed app opens on Today, and the mark leaves the address');
@@ -1044,6 +1100,113 @@ await step('reminders: a changed address is saved again on the next visit; turni
   await until(async () => (await page.locator('.rem-state').textContent()) === 'This browser cannot receive notifications.', 'no support is said plainly');
   assert(await page.locator('#rem-btn').isHidden(), 'and no button is offered');
   await ctx.close();
+});
+
+await step('the logo comes from the private data repo: shown on a connected device, kept for offline use, never part of the public app', async () => {
+  const p = laptop.page;
+  const pic = async (rgb) => sharp({ create: { width: 574, height: 41, channels: 4, background: { ...rgb, alpha: 1 } } }).png().toBuffer();
+  const red = await pic({ r: 204, g: 0, b: 0 }), white = await pic({ r: 255, g: 255, b: 255 });
+  assert((await p.locator('#brand').textContent()) === 'My Tasks' && !(await p.locator('#brand img').count()), 'without a logo in the data repo the bar shows the app\'s name');
+  mock.state.files.set('brand/logo.png', red); mock.state.files.set('brand/logo-dark.png', white);
+  mock.write('brand/brand.json', JSON.stringify({ v: 1, name: 'Sample Works' }));
+  await p.reload();
+  await until(() => p.evaluate(() => { const i = document.querySelector('#brand .brand-light'); return i && i.complete && i.naturalWidth === 574 && i.offsetWidth === 182 && document.querySelector('#brand .brand-dark').offsetWidth === 0; }), 'the logo is drawn', 15000);
+  assert((await p.locator('#brand').getAttribute('aria-label')) === 'Sample Works, My Tasks. Go to Today', 'and read out by its name');
+  const src = await p.locator('#brand .brand-light').getAttribute('src');
+  assert(sha256(Buffer.from(src.split(',')[1], 'base64')) === sha256(red), 'the picture is the one in the data repo');
+  await p.evaluate(() => window.myTheme.set('dark'));
+  assert(await p.evaluate(() => document.querySelector('#brand .brand-light').offsetWidth === 0 && document.querySelector('#brand .brand-dark').offsetWidth === 182 && getComputedStyle(document.getElementById('top')).backgroundColor === 'rgb(0, 0, 0)'), 'the dark look uses the other picture, on solid black');
+  await p.evaluate(() => window.myTheme.set('light'));
+  // The next visit draws it from the copy on the device, with GitHub out of reach.
+  mock.state.mode.down = true;
+  await p.reload();
+  await until(() => p.locator('#brand .brand-light').count(), 'it is there without a connection');
+  mock.state.mode.down = false;
+  await synced(p);
+  // A press on it leads to Today.
+  await nav(p, 'board');
+  await p.click('#brand');
+  await until(() => p.evaluate(() => !document.getElementById('view-home').hidden), 'a press goes to Today');
+  // Something that is not a picture is left alone, and taking the file away brings the name back.
+  mock.state.files.set('brand/logo.png', Buffer.from('<svg onload="window.__xss=1"></svg>'));
+  mock.write('brand/brand.json', JSON.stringify({ v: 2, name: 'Sample Works' }));
+  const again = () => p.evaluate(async () => { await (await import('./js/brand.js')).refresh(true); });
+  await again();
+  assert((await p.locator('#brand .brand-light').getAttribute('src')) === src && (await p.evaluate(() => window.__xss)) === undefined, 'a file that is not a PNG picture is not used');
+  mock.state.files.delete('brand/brand.json');
+  await again();
+  assert((await p.locator('#brand').textContent()) === 'My Tasks', 'no logo in the data repo, no logo in the bar');
+  // The public files hold no picture of a logo.
+  const files = await p.evaluate(async () => (await (await fetch('sw.js')).text()).match(/'[^']+\.(png|svg|jpg)'/g));
+  assert(files.every((f) => f.startsWith("'icons/")), 'the app\'s own pictures are its icons only: ' + files);
+  await nav(p, 'list');
+});
+
+await step('the task page: the update box stays in reach while the page scrolls, and above the on-screen keyboard; the task follows a window that changes size', async () => {
+  const p = phone.page;
+  await view(p, 'all');
+  await openTask(p, 'Chase the lab results before Friday');
+  const box = () => p.locator('.composer').evaluate((el) => { const r = el.getBoundingClientRect(); return [Math.round(r.top), Math.round(r.bottom)]; });
+  const [top0, end0] = await box();
+  assert(end0 === 844, 'the update box sits at the bottom of the screen: ' + end0);
+  await p.evaluate(() => { const s = document.querySelector('.d-scroll'); s.scrollTop = s.scrollHeight; });
+  assert((await box())[0] === top0, 'and stays there while the details scroll');
+  assert(await p.locator('.composer .fix-btn').isHidden(), 'Correct shows once there is text');
+  await p.locator('.composer .comp-text').fill('One line\nand another\nand a third');
+  assert(await p.locator('.composer .fix-btn').isVisible() && (await box())[0] < top0 - 30, 'the box grows with the text');
+  // An iPhone keyboard covers the page without making it shorter. The box moves up by as much.
+  await p.evaluate(() => { const vv = window.visualViewport; Object.defineProperty(vv, 'height', { configurable: true, get: () => 508 }); vv.dispatchEvent(new Event('resize')); });
+  assert((await box())[1] === 508, 'the box is right above the keyboard: ' + (await box())[1]);
+  await p.evaluate(() => { const vv = window.visualViewport; delete vv.height; vv.dispatchEvent(new Event('resize')); });
+  assert((await box())[1] === 844, 'and back down when it closes');
+  // A new update shows on top of the updates, scrolled into sight.
+  await p.locator('.composer .comp-text').fill('Called them, answer on Sunday');
+  await p.evaluate(() => { document.querySelector('.d-scroll').scrollTop = 0; });
+  await p.locator('.comp-row .btn-main').tap();
+  await until(() => p.locator('.tl .tl-text').first().evaluate((el) => { const r = el.getBoundingClientRect(), c = document.querySelector('.composer').getBoundingClientRect(); return el.textContent === 'Called them, answer on Sunday' && r.top > 50 && r.bottom <= c.top + 1; }), 'the update is in sight above the box');
+  await p.goBack();
+  await until(async () => !(await p.locator('#detail-col.is-open').count()), 'task page closed');
+  // The New task sheet keeps its buttons above the keyboard, and the bar at the bottom makes way while you type.
+  await p.tap('#fab');
+  await until(() => p.locator('.sheet').count(), 'new task sheet');
+  await p.evaluate(() => { const vv = window.visualViewport; Object.defineProperty(vv, 'height', { configurable: true, get: () => 508 }); vv.dispatchEvent(new Event('resize')); });
+  await sleep(250);
+  const sh = await p.locator('.sheet').evaluate((el) => { const r = el.getBoundingClientRect(), b = el.querySelector('button[type=submit]').getBoundingClientRect(); return [Math.round(r.top), Math.round(r.bottom), Math.round(b.bottom)]; });
+  assert(sh[0] >= 0 && sh[1] === 508 && sh[2] < 508, 'the sheet and its Add task button fit above the keyboard: ' + sh);
+  await p.evaluate(() => { const vv = window.visualViewport; delete vv.height; vv.dispatchEvent(new Event('resize')); });
+  await p.locator('.sheet-h .icon-btn').tap();
+  await until(async () => !(await p.locator('.overlay').count()), 'sheet closed');
+  // Android makes the page itself shorter. The bar comes back when the keyboard is closed, also while the box is still in use.
+  const keyboard = async (px) => { await p.evaluate((h) => { const vv = window.visualViewport; if (h) Object.defineProperty(vv, 'height', { configurable: true, get: () => window.innerHeight - h }); else delete vv.height; vv.dispatchEvent(new Event('resize')); }, px); await sleep(80); };
+  await p.locator('#add-input').tap();
+  assert(await p.locator('#tabbar').isVisible(), 'the bar stays until the keyboard is there');
+  await keyboard(330);
+  assert(await p.locator('#tabbar').isHidden(), 'no bar over the keyboard while typing');
+  await keyboard(0);
+  assert(await p.locator('#tabbar').isVisible() && await p.evaluate(() => document.activeElement.id === 'add-input'), 'keyboard closed, box still in use: the bar is back');
+  await keyboard(330);
+  await p.locator('#add-input').blur();
+  await sleep(80);
+  assert(await p.locator('#tabbar').isVisible(), 'and it is back as soon as the box is left');
+  await keyboard(0);
+  // A computer window made narrow, with a task open and an update half written.
+  const q = laptop.page;
+  await view(q, 'all');
+  await openTask(q, 'Chase the lab results before Friday');
+  await q.locator('.composer .comp-text').fill('Half written');
+  await q.setInputFiles('#file-input', [arabic]);
+  await until(() => q.locator('.pend').count(), 'a file waiting to go with it');
+  await q.setViewportSize({ width: 700, height: 900 });
+  await until(() => q.locator('#tabbar').isVisible(), 'the phone layout takes over');
+  await until(async () => (await q.locator('.composer .comp-text').inputValue()) === 'Half written' && (await q.locator('.d-title').inputValue()) === 'Chase the lab results before Friday', 'the task and the update stay');
+  assert((await q.locator('.pend').count()) === 1, 'and the file that waits');
+  assert(await q.locator('.detail-col').evaluate((el) => el.getBoundingClientRect().width === 700), 'the task fills the screen');
+  await q.setViewportSize({ width: 1440, height: 900 });
+  await until(() => q.locator('#top-nav').isVisible(), 'and back');
+  assert(await q.locator('.detail-col').evaluate((el) => el.getBoundingClientRect().width === 560) && await rowOf(q, 'Chase the lab results before Friday').evaluate((el) => el.classList.contains('is-open')), 'the task is a panel beside the list, and its row is marked');
+  await q.locator('.pend .icon-btn').click();
+  await q.locator('.composer .comp-text').fill('');
+  await closeTask(q);
 });
 
 await step('data saved by a newer version of the app is not written over', async () => {
@@ -1230,13 +1393,14 @@ await step('reload keeps everything, including while offline', async () => {
 });
 
 await step('disconnect removes the token and the local copy from the device', async () => {
+  await phone.page.evaluate(() => localStorage.setItem('mytasks.brand', JSON.stringify({ at: Date.now(), sha: 'x' })));
   await phone.page.click('#sync-btn');
   await phone.page.locator('.sheet .btn-danger', { hasText: 'Disconnect' }).click();
   await phone.page.locator('.sheet .btn-danger', { hasText: 'Disconnect' }).last().click();
   await until(() => phone.page.locator('.sheet-h h2', { hasText: 'Connect to GitHub' }).count(), 'back to the setup sheet');
-  const left = await phone.page.evaluate(() => ({ cfg: localStorage.getItem('mytasks.cfg'), data: localStorage.getItem('mytasks.data'), fix: localStorage.getItem('mytasks.correct') }));
+  const left = await phone.page.evaluate(() => ({ cfg: localStorage.getItem('mytasks.cfg'), data: localStorage.getItem('mytasks.data'), fix: localStorage.getItem('mytasks.correct'), brand: localStorage.getItem('mytasks.brand') }));
   assert(left.cfg === null && left.data === null, 'nothing left on the device');
-  assert(left.fix === null, 'the checker choice is removed too: ' + left.fix);
+  assert(left.fix === null && left.brand === null, 'the checker choice and the logo are removed too: ' + left.fix);
   assert(remoteTask('Check the month-end invoices'), 'data on GitHub untouched');
 });
 
@@ -1265,12 +1429,12 @@ await step('with the page security policy on: loads clean, works on the device a
   await shot(page, '12-phone-setup');
   await page.locator('.setup .btn', { hasText: 'Not now' }).click();
   await until(async () => !(await page.locator('.overlay').count()), 'sheet closed');
-  await until(() => page.locator('.welcome h2', { hasText: 'Your list is empty' }).count(), 'an empty dashboard invites the first task');
+  await until(() => page.locator('.welcome h2', { hasText: 'No tasks yet' }).count(), 'an empty Today asks for the first task');
   await shot(page, '12b-phone-welcome');
-  await page.locator('.welcome .btn-red').click();
+  await page.locator('.welcome .btn-main').click();
   await page.fill('#nt-title', 'First task');
   await page.press('#nt-title', 'Enter');
-  await until(() => page.locator('[data-stat="overdue"]').count(), 'the dashboard takes over once there is a task');
+  await until(() => page.locator('.day.is-none .row').count(), 'the days take over once there is a task');
   for (const key of ['board', 'calendar', 'list']) await nav(page, key);
   await add(page, 'Local only task');
   assert((await pill(page)) === 'This device only', 'pill says This device only');
@@ -1313,7 +1477,7 @@ await step('an attached email (.eml and Outlook .msg) is readable on the phone, 
   await until(async () => (await laptop.page.locator('.tl .file').count()) === list.length, 'emails attached', 20000);
   await synced(laptop.page);
   await view(phone.page, 'all');
-  await until(() => rowOf(phone.page, 'Email preview check').locator('.row-meta .tag', { hasText: String(list.length) }).count(), 'reaches the phone');
+  await until(() => rowOf(phone.page, 'Email preview check').locator('.row-sub', { hasText: list.length === 1 ? '1 file' : `${list.length} files` }).count(), 'reaches the phone');
   await openTask(phone.page, 'Email preview check');
   await phone.page.locator('.file', { hasText: 'RE Test method.eml' }).click();
   await until(() => phone.page.locator('.mail-subject').count(), 'email shown', 15000);
@@ -1371,7 +1535,7 @@ await step('after one visit the app opens with no connection at all', async () =
   const page = await ctx.newPage();
   await page.goto(mock.siteUrl);
   await page.evaluate(() => navigator.serviceWorker.ready);
-  await until(() => page.evaluate(async () => { const c = await caches.open('my-tasks-v10'); const urls = (await c.keys()).map((r) => r.url); return urls.length >= 25 && ['js/correct.js', 'js/spell.js', 'js/fields.js', 'js/reminders.js', 'icons/badge-96.png'].every((f) => urls.some((u) => u.endsWith(f))); }), 'app files saved for offline use, the new ones included');
+  await until(() => page.evaluate(async () => { const c = await caches.open('my-tasks-v11'); const urls = (await c.keys()).map((r) => r.url); return urls.length >= 27 && ['js/today.js', 'js/agenda.js', 'js/brand.js', 'js/correct.js', 'js/spell.js', 'js/fields.js', 'js/reminders.js', 'icons/badge-96.png'].every((f) => urls.some((u) => u.endsWith(f))); }), 'app files saved for offline use, the new ones included');
   await page.locator('.setup .btn', { hasText: 'Not now' }).click();
   await until(async () => !(await page.locator('.overlay').count()), 'sheet closed');
   await nav(page, 'list');
@@ -1383,6 +1547,75 @@ await step('after one visit the app opens with no connection at all', async () =
   await add(page, 'Written while offline');
   await page.locator('#menu-btn').click();
   await until(() => page.locator('.menu-row', { hasText: 'Accounts' }).count(), 'menu works offline');
+  await ctx.close();
+});
+
+await step('the phone closes the page while an update is half written: the task opens again with the text; Back and Add clear it', async () => {
+  const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, bypassCSP: true });
+  const page = await ctx.newPage();
+  await page.goto(mock.siteUrl);
+  await page.locator('.setup .btn', { hasText: 'Not now' }).click();
+  await until(async () => !(await page.locator('.overlay').count()), 'sheet closed');
+  await nav(page, 'list');
+  await add(page, 'Ask about the crane'); await add(page, 'Another task');
+  await openTask(page, 'Ask about the crane');
+  const text = page.locator('.composer .comp-text');
+  await text.fill('Called at nine, he is asking');
+  await sleep(500);
+  await page.reload();
+  await until(async () => (await page.locator('#detail-col.is-open').count()) && (await page.locator('.d-title').inputValue()) === 'Ask about the crane' && (await text.inputValue()) === 'Called at nine, he is asking', 'the task is open again, with the text');
+  assert(await page.locator('.comp-more').isVisible(), 'the box is as tall as its text needs, with Correct under it');
+  // The Back key closes the task once, as before, and stays in the app.
+  await page.goBack();
+  await until(async () => !(await page.locator('#detail-col.is-open').count()) && (await page.locator('#list .row').count()) === 2, 'Back closes the task');
+  assert(page.url().startsWith(mock.siteUrl), 'still in the app');
+  await page.reload();
+  await until(() => page.locator('#list .row').count(), 'loaded again');
+  await sleep(250);
+  assert(!(await page.locator('#detail-col.is-open').count()), 'a task that was closed stays closed');
+  await openTask(page, 'Another task');
+  assert((await text.inputValue()) === '', 'the text belongs to its own task');
+  await page.locator('.d-close').tap();
+  await openTask(page, 'Ask about the crane');
+  assert((await text.inputValue()) === 'Called at nine, he is asking', 'and is still there');
+  await page.locator('.comp-row .btn-main').tap();
+  await until(async () => (await page.locator('.tl .tl-text').first().textContent()) === 'Called at nine, he is asking' && (await text.inputValue()) === '', 'added');
+  assert((await page.evaluate(() => localStorage.getItem('mytasks.drafts'))) === null, 'nothing is left behind on the device');
+  await ctx.close();
+});
+
+await step('an update reaches a page that was left open on the earlier version; a page on the new version is left alone', async () => {
+  const ctx = await browser.newContext({ viewport: { width: 1200, height: 800 } });
+  const old = await ctx.newPage();
+  await old.goto(mock.siteUrl);
+  await old.evaluate(() => navigator.serviceWorker.ready);
+  await until(() => old.evaluate(() => !!navigator.serviceWorker.controller), 'the page is looked after by the service worker');
+  // Make it the earlier version: its saved files have an earlier number, and that is what it answers.
+  await old.evaluate(async () => {
+    await caches.open('my-tasks-v1');
+    const post = MessagePort.prototype.postMessage;
+    MessagePort.prototype.postMessage = function (m, ...rest) { return post.call(this, m && m.v ? { v: 1 } : m, ...rest); };
+    window.earlier = true;
+  });
+  mock.state.swNote = '\n// the next version\n';
+  const fresh = await ctx.newPage();
+  await fresh.goto(mock.siteUrl);
+  await fresh.evaluate(() => { window.stays = true; });
+  await until(() => Promise.race([old.evaluate(() => !window.earlier && !!document.querySelector('.nav-b')).catch(() => false), sleep(700)]), 'the page left open is loaded again', 12000);
+  assert(await fresh.evaluate(() => window.stays === true), 'the page that was just opened is not loaded a second time');
+  assert(!(await fresh.evaluate(() => caches.keys())).includes('my-tasks-v1'), 'the files of the earlier version are gone');
+  // A page that nobody loads again looks for the new version by itself when you leave it, once an hour at most.
+  await old.close();
+  const leave = () => fresh.evaluate(() => { Object.defineProperty(document, 'hidden', { configurable: true, get: () => true }); document.dispatchEvent(new Event('visibilitychange')); delete document.hidden; });
+  await fresh.evaluate(() => { window.worker = navigator.serviceWorker.controller; });
+  const renewed = () => fresh.evaluate(() => navigator.serviceWorker.controller !== window.worker).catch(() => false);
+  mock.state.swNote = '\n// the version after that\n';
+  await leave(); await sleep(900);
+  assert(!(await renewed()), 'not within the hour');
+  await fresh.clock.setFixedTime(new Date(Date.now() + 2 * 3600000));
+  await leave();
+  await until(renewed, 'the page that stayed open has the new version ready', 8000);
+  mock.state.swNote = '';
   await ctx.close();
 });
 
@@ -1407,7 +1640,7 @@ await step('two tabs in one browser, offline: a change in one is not lost by the
   await synced(laptop.page);
 });
 
-await step('an empty Today offers the way to All', async () => {
+await step('Today with nothing due says so, and still shows a task that has no date; finished tasks fold away under Done', async () => {
   const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, bypassCSP: true });
   const page = await ctx.newPage();
   await page.goto(mock.siteUrl);
@@ -1415,9 +1648,37 @@ await step('an empty Today offers the way to All', async () => {
   await until(async () => !(await page.locator('.overlay').count()), 'sheet closed');
   await view(page, 'all');
   await add(page, 'No date yet');
-  await view(page, 'today');
-  await page.locator('.empty .btn', { hasText: 'Show all 1 open task' }).click();
-  await until(() => rowOf(page, 'No date yet').count(), 'All opens');
+  await nav(page, 'home');
+  assert((await page.locator('.day.is-today .day-none').textContent()) === 'Nothing due today.' && (await bandLine(page)) === 'Nothing due today or tomorrow. Nothing is late.', 'said plainly: ' + await bandLine(page));
+  assert((await page.locator('.day.is-none .row-title').allTextContents()).join() === 'No date yet', 'the task without a date is at the end');
+  await page.locator('.day.is-none .tick').tap();
+  await until(() => page.locator('.day.is-done .day-more', { hasText: 'Show 1 finished task' }).count(), 'finished today: folded away under Done');
+  assert((await bandLine(page)).endsWith('1 done today.') && !(await page.locator('.day.is-done .row').count()), 'and counted in the line');
+  await page.locator('.day-more').tap();
+  await until(() => page.locator('.day.is-done .row.is-done').count(), 'a tap shows it');
+  await page.locator('.day.is-done .tick').tap();
+  await until(() => page.locator('.day.is-none .row').count(), 'ticking it again puts it back');
+  await ctx.close();
+});
+
+await step('the date buttons: today, tomorrow, the end of this work week, the next one; no day twice; No date only when there is one', async () => {
+  const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, bypassCSP: true });
+  const page = await ctx.newPage();
+  const shown = () => page.locator('.nt .quick .chip:visible').allTextContents();
+  for (const [day, want] of [['2026-12-22', 'Today,Tomorrow,Thu 24,Sun 27'], ['2026-12-23', 'Today,Tomorrow,Sun 27'], ['2026-12-24', 'Today,Tomorrow,Sun 27'], ['2026-12-26', 'Today,Tomorrow,Thu 31']]) {
+    await page.clock.setFixedTime(new Date(`${day}T12:00:00Z`));
+    await page.goto(mock.siteUrl);
+    await page.locator('.setup .btn', { hasText: 'Not now' }).click();
+    await until(async () => !(await page.locator('.overlay').count()), 'sheet closed');
+    await page.tap('#fab');
+    await until(() => page.locator('.nt .quick').count(), 'new task sheet');
+    assert((await shown()).join() === want, `${day}: ${await shown()}`);
+    await page.locator('.nt .quick .chip', { hasText: 'Tomorrow' }).tap();
+    assert((await shown()).join() === `${want},No date` && (await page.locator('.nt .quick .is-on').allTextContents()).join() === 'Tomorrow', `${day}: tomorrow is marked once, and No date is offered`);
+    await page.locator('.nt .quick .chip', { hasText: 'No date' }).tap();
+    assert((await shown()).join() === want && !(await page.inputValue('#nt-due')) && !(await page.locator('.nt .quick .is-on').count()), `${day}: the date is gone and so is the button`);
+    assert(await page.evaluate(() => document.activeElement.matches('.nt .quick .chip')), 'the keyboard stays in the row of buttons');
+  }
   await ctx.close();
 });
 
@@ -1480,18 +1741,18 @@ await step('smart add in the New task sheet: the fields follow the title, and a 
   await until(async () => (await p.inputValue('#nt-due')) !== before, 'thu is read');
   await p.locator('.nt .quick .chip', { hasText: 'Today' }).click();
   await until(async () => (await p.locator('.nt .qa-chip.is-date').count()) === 0, 'the date chip goes once a date is picked by hand');
-  await p.locator('.sheet .btn-red').click();
+  await p.locator('.sheet .btn-main').click();
   const t = await until(() => remoteTask('Check the dosing pumps by thu'), 'saved, with the words kept in the title');
   assert(t.due === d.today && t.priority === -1, 'the picked date and Low: ' + JSON.stringify([t.due, t.priority]));
 });
 
-await step('finishing a task: the ring fills and pops and the title is struck through, then it is saved as done', async () => {
+await step('finishing a task: the box is ticked and the title is struck through, then it is saved as done', async () => {
   const p = laptop.page;
   await view(p, 'all');
   const row = rowOf(p, 'Call Tom tomorrow');
   await until(() => row.count(), 'row');
-  await row.locator('.ring-btn').click();
-  await until(() => p.locator('.row.is-pop .ring-done').count(), 'the ring fills at once', 350);
+  await row.locator('.tick').click();
+  await until(() => p.locator('.row.is-pop .sbox-done').count(), 'the box is ticked at once', 350);
   assert((await p.evaluate(async () => Object.values((await import('./js/store.js')).S.data.tasks).find((x) => x.title === 'Call Tom tomorrow').status)) === 'todo', 'not saved yet while it plays');
   await until(async () => (await toastText(p)) === 'Marked done', 'then saved as done');
   await synced(p);
@@ -1499,7 +1760,7 @@ await step('finishing a task: the ring fills and pops and the title is struck th
   // With reduced motion there is nothing to wait for.
   await p.emulateMedia({ reducedMotion: 'reduce' });
   await add(p, 'Finished at once');
-  await rowOf(p, 'Finished at once').locator('.ring-btn').click();
+  await rowOf(p, 'Finished at once').locator('.tick').click();
   await until(async () => (await toastText(p)) === 'Marked done', 'saved straight away', 300);
   assert(!(await p.locator('.row.is-pop').count()), 'no animation');
   await p.emulateMedia({ reducedMotion: 'no-preference' });
@@ -1568,30 +1829,13 @@ await step('swipe on the phone: right finishes, left moves to tomorrow, a short 
   await cdp.detach();
 });
 
-await step('dashboard: today\'s ring counts what was finished today out of what is due today and late', async () => {
-  const p = laptop.page;
-  await nav(p, 'home');
-  const exp = await p.evaluate(async () => {
-    const m = await import('./js/model.js');
-    const { S } = await import('./js/store.js');
-    const t0 = m.today(), all = m.liveTasks(S.data);
-    const done = all.filter((x) => x.status === 'done' && x.doneAt && m.ymd(new Date(x.doneAt)) === t0).length;
-    const open = all.filter((x) => x.status !== 'done' && x.due && x.due <= t0).length;
-    return { done, total: done + open };
-  });
-  const want = !exp.total ? 'Nothing due' : exp.done >= exp.total ? 'All done' : `${exp.done} of ${exp.total}`;
-  const label = await p.locator('.day-ring-t b').textContent();
-  assert(exp.done >= 2 && label === want, `ring says "${label}", expected "${want}"`);
-  await shot(p, '42-laptop-home-ring');
-  await nav(p, 'list');
-});
-
 await step('start dates: set on the task page, flagged when after the due date, saved in the new data version', async () => {
   const p = laptop.page;
   await view(p, 'all');
   await add(p, 'Plan the coupon pull');
   const d = await p.evaluate(async () => { const m = await import('./js/model.js'); const t = m.today(); return { s: m.addDays(t, 2), e: m.addDays(t, 6), late: m.addDays(t, 9), V: m.VERSION }; });
   await openTask(p, 'Plan the coupon pull');
+  await p.click('#f-more');
   await p.fill('#f-start', d.s); await p.locator('#f-start').blur();
   await p.fill('#f-due', d.e); await p.locator('#f-due').blur();
   await until(async () => { const t = Object.values((await p.evaluate(async () => (await import('./js/store.js')).S.data)).tasks).find((x) => x.title === 'Plan the coupon pull'); return t && t.start === d.s && t.due === d.e; }, 'both dates on the task');
@@ -1612,7 +1856,7 @@ await step('start dates: set on the task page, flagged when after the due date, 
 await step('timeline: open tasks as bars by account, today marked, a click opens the task, and the choice is kept', async () => {
   const p = laptop.page;
   await nav(p, 'calendar');
-  await p.locator('.seg2-b[data-mode="timeline"]').click();
+  await p.locator('.tab[data-mode="timeline"]').click();
   await until(() => p.locator('.gt-row').count(), 'rows drawn');
   const want = await p.evaluate(async () => {
     const m = await import('./js/model.js'); const { S } = await import('./js/store.js');
@@ -1667,7 +1911,7 @@ await step('timeline on a computer: drag a bar to move both dates, drag its end 
 await step('timeline on the phone: names above the bars, a tap opens the task', async () => {
   const p = phone.page;
   await nav(p, 'calendar');
-  await p.locator('.seg2-b[data-mode="timeline"]').click();
+  await p.locator('.tab[data-mode="timeline"]').click();
   await until(() => p.locator('.gt.is-compact .gt-row').count(), 'compact timeline');
   const row = p.locator('.gt-row', { has: p.locator('.gt-name', { hasText: 'Plan the coupon pull' }) });
   // A sync can redraw the chart at any moment; try again if the row was swapped meanwhile.
@@ -1679,13 +1923,13 @@ await step('timeline on the phone: names above the bars, a tap opens the task', 
   await until(() => p.locator('#detail-col.is-open .d-title').count(), 'a tap opens the task');
   await p.goBack();
   await until(async () => !(await p.locator('#detail-col.is-open').count()), 'closed');
-  await p.locator('.seg2-b[data-mode="month"]').click();
+  await p.locator('.tab[data-mode="month"]').click();
 });
 
 await step('timeline: zoom to weeks, months or fit; group by person or status; show finished; a folded group stays folded', async () => {
   const p = laptop.page;
   await nav(p, 'calendar');
-  await p.locator('.seg2-b[data-mode="timeline"]').click();
+  await p.locator('.tab[data-mode="timeline"]').click();
   await until(() => p.locator('.gt-tools').count(), 'the timeline bar');
   const scale = () => p.evaluate(() => ({ kind: ['is-day', 'is-week', 'is-month'].find((c) => document.querySelector('.gt').classList.contains(c)), bottom: [...document.querySelectorAll('.gt-band.is-bottom .gt-seg b')].slice(0, 3).map((b) => b.textContent), days: document.querySelectorAll('.gt-day').length, dw: parseFloat(getComputedStyle(document.querySelector('.gt-in')).getPropertyValue('--dw')) }));
   await p.locator('.gt-tools [data-zoom="week"]').click();
@@ -1797,14 +2041,14 @@ await step('timeline: a task with no dates is planned with a click or a drag on 
 await step('timeline on the phone: a tap plans a task with no dates; press and hold a bar, then slide it', async () => {
   const p = phone.page;
   await nav(p, 'calendar');
-  if (!(await p.locator('.gt').count())) await p.locator('.seg2-b[data-mode="timeline"]').click();
+  if (!(await p.locator('.gt').count())) await p.locator('.tab[data-mode="timeline"]').click();
   await until(() => p.locator('.gt.is-compact').count(), 'phone timeline');
   await view(laptop.page, 'all');
   await add(laptop.page, 'Check the injection quills');
   await synced(laptop.page);
   await nav(laptop.page, 'calendar');
   // The phone shows every account, and picks the new task up on its next sync.
-  if (await p.evaluate(() => JSON.parse(localStorage.getItem('mytasks.ui') || '{}').account)) await acctFilter(p, 'All accounts').first().click();
+  if (await p.evaluate(() => JSON.parse(localStorage.getItem('mytasks.ui') || '{}').account)) await acctFilter(p, 'All accounts');
   const none = p.locator('.gt-grp.is-none');
   await until(async () => {
     await p.evaluate(async () => (await import('./js/store.js')).syncNow());
@@ -1845,7 +2089,7 @@ await step('timeline on the phone: a tap plans a task with no dates; press and h
   await synced(p);
   assert(remoteTask('Plan the coupon pull').start === before.start, 'Undo puts it back');
   await cdp.detach();
-  await p.locator('.seg2-b[data-mode="month"]').click();
+  await p.locator('.tab[data-mode="month"]').click();
 });
 
 await step('command menu: Ctrl+K from anywhere, find a task and open it, run an action, add a task with smart add', async () => {
@@ -1894,12 +2138,12 @@ await step('command menu: Ctrl+K from anywhere, find a task and open it, run an 
 await step('appearance: dark, light or automatic; kept on the device after a reload', async () => {
   const p = laptop.page;
   const look = () => p.evaluate(() => [document.documentElement.dataset.theme, document.querySelector('meta[name="theme-color"]').content, getComputedStyle(document.body).backgroundColor]);
-  assert(JSON.stringify(await look()) === JSON.stringify(['light', '#FFFFFF', 'rgb(244, 246, 247)']), 'light to start with: ' + JSON.stringify(await look()));
+  assert(JSON.stringify(await look()) === JSON.stringify(['light', '#FFFFFF', 'rgb(255, 255, 255)']), 'light to start with: ' + JSON.stringify(await look()));
   await p.click('#menu-btn');
   await p.locator('.menu-row', { hasText: 'Appearance' }).click();
   await p.locator('.look-opt[data-look="dark"]').click();
   await until(async () => (await look())[0] === 'dark', 'dark now');
-  assert(JSON.stringify(await look()) === JSON.stringify(['dark', '#2A2F30', 'rgb(0, 0, 0)']), 'dark page and bar colour: ' + JSON.stringify(await look()));
+  assert(JSON.stringify(await look()) === JSON.stringify(['dark', '#000000', 'rgb(42, 47, 48)']), 'dark page and bar colour: ' + JSON.stringify(await look()));
   await shot(p, '48-laptop-dark');
   await p.reload();
   await until(async () => (await look())[0] === 'dark', 'still dark after a reload');
@@ -1918,12 +2162,12 @@ await step('appearance: dark, light or automatic; kept on the device after a rel
 });
 
 await step('screens for review', async () => {
-  await view(laptop.page, 'today');
+  await nav(laptop.page, 'home');
   await laptop.page.click('#menu-btn');
   await shot(laptop.page, '14-laptop-menu');
   await laptop.page.locator('.sheet-h .icon-btn').click();
   await until(async () => !(await laptop.page.locator('.overlay').count()), 'menu closed');
-  await view(phone.page, 'today');
+  await nav(phone.page, 'home');
   await shot(phone.page, '15-phone-today');
   await view(phone.page, 'all');
   await shot(phone.page, '16-phone-all');

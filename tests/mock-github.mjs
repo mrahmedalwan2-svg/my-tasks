@@ -29,6 +29,7 @@ export async function startMock({ repo = 'tester/my-tasks-data', token = 'github
     log: [],                   // every API request: {method, path, status}
     mode: { down: false, auth401: false, failSeq: [], readOnly: false, delay: 0, rate: false, missingShaStatus: 422, rawDown: false, refuseBig: false },   // refuseBig: 403 for a file over 1 MB even in object form   // failSeq: statuses to answer the next PUTs with
     repo, token, isPrivate,
+    swNote: '',                // text put at the end of sw.js, so the browser sees a new version of the app
   };
 
   function cors(res) {
@@ -170,7 +171,7 @@ export async function startMock({ repo = 'tester/my-tasks-data', token = 'github
     const file = path.join(ROOT, rel);
     if (!file.startsWith(ROOT) || !fs.existsSync(file) || fs.statSync(file).isDirectory()) { res.writeHead(404); res.end('not found'); return; }
     res.writeHead(200, { 'Content-Type': MIME[path.extname(file)] || 'application/octet-stream', 'Cache-Control': 'no-store' });
-    res.end(fs.readFileSync(file));
+    res.end(rel === 'sw.js' ? fs.readFileSync(file, 'utf8') + state.swNote : fs.readFileSync(file));
   });
 
   await new Promise((r) => api.listen(0, '127.0.0.1', r));
